@@ -21,6 +21,7 @@ export async function startServer(extraEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sm-forum-'));
   const authFile = join(dir, 'auth.json');
   const forumFile = join(dir, 'forum.json');
+  const ordersFile = join(dir, 'orders.json');
 
   const env = {
     ...process.env,
@@ -29,6 +30,7 @@ export async function startServer(extraEnv = {}) {
     NODE_ENV: 'test',
     AUTH_DATA_FILE: authFile,
     FORUM_DATA_FILE: forumFile,
+    ORDERS_DATA_FILE: ordersFile,
     ADMIN_EMAIL: '',
     ADMIN_PASSWORD: '',
     ...extraEnv,
@@ -68,9 +70,14 @@ export async function startServer(extraEnv = {}) {
     dir,
     authFile,
     forumFile,
+    ordersFile,
     readForum() {
       if (!existsSync(forumFile)) return null;
       return JSON.parse(readFileSync(forumFile, 'utf8'));
+    },
+    readOrders() {
+      if (!existsSync(ordersFile)) return null;
+      return JSON.parse(readFileSync(ordersFile, 'utf8'));
     },
     async stop() {
       await new Promise((resolve) => {

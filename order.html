@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>订单详情 · 抢单大厅</title>
+    <style>
+      :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --good:#34d399; --bad:#fb7185; --warn:#fbbf24; --radius:16px; }
+      * { box-sizing:border-box; }
+      body { margin:0; min-height:100vh; color:var(--text); background:var(--bg); font:15px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+      .shell { max-width:860px; margin:0 auto; padding:28px 20px 56px; }
+      h1 { margin:0 0 6px; font-size:30px; }
+      .muted { color:var(--muted); font-size:13px; }
+      .nav { display:flex; gap:10px; flex-wrap:wrap; margin:18px 0 22px; }
+      a { color:var(--accent); text-decoration:none; }
+      .button { display:inline-flex; padding:9px 13px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); text-decoration:none; font-size:13px; cursor:pointer; }
+      .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
+      .button.danger { border-color:rgba(251,113,133,.45); color:var(--bad); }
+      .panel { border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); padding:20px; }
+      .meta { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0; color:var(--muted); font-size:12px; }
+      .tag { padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); }
+      .status { font-weight:700; color:var(--accent); }
+      .message { min-height:20px; font-size:13px; color:var(--muted); }
+      .message[data-kind="error"] { color:var(--bad); }
+      .message[data-kind="ok"] { color:var(--good); }
+      .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:18px; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <h1>订单详情</h1>
+      <p class="muted">状态会随接单/开始/完成实时变化。</p>
+      <nav class="nav">
+        <a class="button" href="/orders">返回抢单大厅</a>
+        <a class="button" href="/forum">论坛</a>
+        <a class="button" href="/">竞标评审</a>
+      </nav>
+
+      <section class="panel" id="panel">
+        <p class="muted">加载中…</p>
+      </section>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+    </div>
+
+    <script>
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        const orderId = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
+        let currentUser = null;
+        let order = null;
+
+        function escapeHtml(value) {
+          return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+        }
+        function price(cents) { return "¥" + (Number(cents || 0) / 100).toFixed(2); }
+        function setMessage(text, kind) { $("message").textContent = text || ""; $("message").dataset.kind = kind || ""; }
+
+        async function loadMe() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            const payload = await response.json().catch(() => ({}));
+            currentUser = response.ok && payload.user ? payload.user : null;
+          } catch { currentUser = null; }
+        }
+
+        async function load() {
+          try {
+            const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, { headers: { accept: "application/json" }, cache: "no-store" });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              $("panel").innerHTML = `<p class="muted">${escapeHtml(payload.error || "订单不存在")}</p>`;
+              return;
+            }
+            order = payload.order;
+            render();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        function actionButton(label, action, extraClass) {
+          return `<button class="button ${extraClass || ""}" data-action="${action}" type="button">${label}</button>`;
+        }
+
+        function render() {
+          const mine = currentUser && order.buyerId === currentUser.id;
+          const provider = currentUser && order.providerId === currentUser.id;
+          const actions = [];
+          if (order.status === "OPEN" && !mine) actions.push(actionButton("接单", "claim", "primary"));
+          if (order.status === "CLAIMED" && provider) actions.push(actionButton("开始服务", "start", "primary"));
+          if (order.status === "IN_PROGRESS" && mine) actions.push(actionButton("确认完成", "complete", "primary"));
+          if ((order.status === "OPEN" || order.status === "CLAIMED") && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
+
+          $("panel").innerHTML = `
+            <h2 style="margin:0 0 6px">${escapeHtml(order.title)}</h2>
+            <p class="muted" style="white-space:pre-wrap">${escapeHtml(order.description)}</p>
+            <div class="meta">
+              <span class="tag">${price(order.priceCents)}</span>
+              <span class="tag">${escapeHtml(order.location)}</span>
+              <span class="tag">${order.scheduledAt ? escapeHtml(new Date(order.scheduledAt).toLocaleString("zh-CN")) : "时间灵活"}</span>
+              <span class="tag status">${escapeHtml(order.status)}</span>
+            </div>
+            <div class="meta">
+              <span class="tag">发单：${escapeHtml(order.buyerName || "—")}</span>
+              <span class="tag">服务商：${escapeHtml(order.providerName || "待接单")}</span>
+              <span class="tag">创建：${escapeHtml(new Date(order.createdAt).toLocaleString("zh-CN"))}</span>
+            </div>
+            ${order.threadId ? `<p><a class="button" href="/forum/thread/${encodeURIComponent(order.threadId)}">去订单讨论帖</a></p>` : ""}
+            <div class="actions">${actions.join("")}</div>
+          `;
+          for (const button of document.querySelectorAll("[data-action]")) {
+            button.addEventListener("click", () => act(button.dataset.action));
+          }
+        }
+
+        async function act(action) {
+          if (!currentUser) {
+            window.location.href = `/login?next=/orders/${encodeURIComponent(orderId)}`;
+            return;
+          }
+          const body = action === "cancel" ? JSON.stringify({ reason: "发单方取消" }) : "{}";
+          setMessage("处理中…");
+          try {
+            const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/${action}`, {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body,
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.status === 401) {
+              window.location.href = `/login?next=/orders/${encodeURIComponent(orderId)}`;
+              return;
+            }
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "操作失败", "error");
+              return;
+            }
+            order = payload.order;
+            setMessage("操作成功", "ok");
+            render();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        loadMe().then(load);
+      })();
+    </script>
+  </body>
+</html>

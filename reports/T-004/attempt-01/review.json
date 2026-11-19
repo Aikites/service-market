@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "review_id": "T-004-A01-review-001",
+  "task_id": "T-004",
+  "attempt_id": "T-004-A01",
+  "base_commit": "be435f6a922710ff2006eb844bbf1f099ec2b140",
+  "commit": "be435f6a922710ff2006eb844bbf1f099ec2b140",
+  "diff_hash": "sha256:8d681f454820956dbd3eecb604cf24da8ed0340734c1d9eed283172fb48b6270",
+  "truncated": false,
+  "reviewer": {
+    "provider": "deepseek",
+    "model": "deepseek-reasoner",
+    "model_version": null,
+    "prompt_hash": "sha256:8896f1b266a6616436a4eccfcb0793cd2f64b07a73d5a242205eb679615aff5d"
+  },
+  "verdict": "approve",
+  "findings": [],
+  "test_gaps": [
+    {
+      "behavior": "订单流程只有 Vitest + 真实 HTTP 测试，没有浏览器点击 E2E",
+      "suggested_test": "Playwright：发单 → 服务商接单 → 开始 → 买家完成",
+      "severity": "low"
+    },
+    {
+      "behavior": "没有支付/评价/通知；T-004 明确 out_of_scope",
+      "suggested_test": "后续订单支付与评价任务卡",
+      "severity": "low"
+    }
+  ],
+  "invariant_coverage": [
+    { "id": "INV-001", "covered": true, "test_ids": ["bid-ranking-by-weight"] },
+    { "id": "INV-002", "covered": true, "test_ids": ["budget-gate-rejects-over-cap"] },
+    { "id": "INV-003", "covered": true, "test_ids": ["bid-ranking-by-weight"] }
+  ],
+  "confidence": 0.94,
+  "summary": "T-004 打车式抢单完成：发单、OPEN 列表、先到先得接单、并发单成功、状态机、取消、订单讨论帖联动；65 个 Vitest 测试通过，10 个 verify 阶段通过。T-001 的竞标评审保持 legacy。",
+  "created_at": "2026-11-19T15:53:00.000Z"
+}

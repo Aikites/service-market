@@ -10,6 +10,7 @@ import { ensureAdminUser } from './src/auth/admin.mjs';
 import { getSession } from './src/auth/middleware.mjs';
 import { handleAuthRoute } from './src/auth/routes.mjs';
 import { handleForumRoute } from './src/forum/routes.mjs';
+import { handleOrderRoute } from './src/orders/routes.mjs';
 import {
   buildBudgetContext,
   buildPricingIndex,
@@ -283,6 +284,12 @@ async function handle(req, res) {
     if (handled) return;
   }
 
+  // T-004 打车式抢单：公开读 + 登录写，先于只读方法闸门。
+  if (pathname === '/api/orders' || pathname.startsWith('/api/orders/')) {
+    const handled = await handleOrderRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
   if (method !== 'GET' && method !== 'HEAD') {
     return sendJson(res, 405, { ok: false, error: '只读接口，仅支持 GET' }, method);
   }
@@ -347,6 +354,19 @@ async function handle(req, res) {
 
     if (/^\/forum\/thread\/[^/]+$/.test(pathname)) {
       return sendFile(res, 'forum-thread.html', method);
+    }
+
+    // T-004 抢单页面：静态壳，id 由前端从 location.pathname 读取。
+    if (pathname === '/orders' || pathname === '/orders.html') {
+      return sendFile(res, 'orders.html', method);
+    }
+
+    if (pathname === '/orders/new' || pathname === '/orders/new.html') {
+      return sendFile(res, 'orders-new.html', method);
+    }
+
+    if (/^\/orders\/[^/]+$/.test(pathname) && pathname !== '/orders/new') {
+      return sendFile(res, 'order.html', method);
     }
 
     if (pathname === '/admin.html') {
