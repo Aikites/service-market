@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>论坛 · 竞标大厅</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 1040px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      h1 { margin: 0 0 6px; font-size: 28px; }
+      .lede { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 22px; }
+      .board { display: block; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: inherit; }
+      .board:hover { border-color: rgba(56, 189, 248, 0.55); }
+      .board h2 { margin: 0 0 4px; font-size: 16px; }
+      .board p { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+      .stat { color: var(--muted); font-size: 12px; }
+      .panel { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+      .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+      .panel-head h2 { margin: 0; font-size: 15px; }
+      .list { margin: 0; padding: 0; list-style: none; }
+      .list li { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+      .list li:last-child { border-bottom: 0; }
+      .thread-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; }
+      .thread-title a { color: var(--text); }
+      .thread-title a:hover { color: var(--accent); }
+      .tag { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 11px; }
+      .tag.pinned { border-color: var(--good); color: var(--good); }
+      .meta { margin-top: 4px; color: var(--muted); font-size: 12px; }
+      .excerpt { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+      .message { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+      .empty { padding: 22px 16px; color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/">竞标大厅</a>
+          <a class="active" href="/forum">论坛</a>
+          <a href="/forum/new">发帖</a>
+        </div>
+        <div class="nav">
+          <span class="who hidden" id="who"></span>
+          <a id="nav-login" href="/login">登录</a>
+          <a id="nav-register" href="/register">注册</a>
+          <button class="hidden" id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <h1>论坛</h1>
+      <p class="lede">技术交流、需求讨论、闲聊灌水。公开可读，登录后可发帖、回复、点赞。</p>
+
+      <section class="grid" id="boards" aria-label="板块列表"></section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>最新帖子</h2>
+          <a href="/forum/new">发帖</a>
+        </div>
+        <ul class="list" id="threads"></ul>
+        <p class="empty hidden" id="threads-empty">还没有帖子，来发第一帖吧。</p>
+      </section>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      // 论坛首页：板块入口 + 最新帖子。用户内容一律 textContent 渲染，避免 XSS。
+      (function () {
+        const $ = (id) => document.getElementById(id);
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text != null) node.textContent = text;
+          return node;
+        }
+
+        function formatTime(value) {
+          const time = new Date(value);
+          return Number.isNaN(time.getTime()) ? "" : time.toLocaleString("zh-CN", { hour12: false });
+        }
+
+        async function loadBoards() {
+          const response = await fetch("/api/forum/boards", { headers: { accept: "application/json" } });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "板块加载失败");
+
+          const container = $("boards");
+          container.textContent = "";
+          for (const board of payload.boards) {
+            const link = el("a", "board");
+            link.href = "/forum/board/" + encodeURIComponent(board.slug);
+            link.appendChild(el("h2", null, board.name));
+            link.appendChild(el("p", null, board.description || ""));
+            link.appendChild(el("div", "stat", board.threadCount + " 帖 · " + board.replyCount + " 回复"));
+            container.appendChild(link);
+          }
+        }
+
+        async function loadThreads() {
+          const response = await fetch("/api/forum/threads?page=1", { headers: { accept: "application/json" } });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "帖子加载失败");
+
+          const list = $("threads");
+          list.textContent = "";
+          for (const thread of payload.items) {
+            const item = el("li");
+            const title = el("div", "thread-title");
+            if (thread.pinned) title.appendChild(el("span", "tag pinned", "置顶"));
+            if (thread.refType === "ORDER") title.appendChild(el("span", "tag", "订单讨论"));
+            const link = el("a", null, thread.title);
+            link.href = "/forum/thread/" + encodeURIComponent(thread.id);
+            title.appendChild(link);
+            item.appendChild(title);
+            const meta =
+              thread.authorName + " · " + formatTime(thread.createdAt) + " · " +
+              thread.replyCount + " 回复 · " + thread.likeCount + " 赞";
+            item.appendChild(el("div", "meta", meta));
+            item.appendChild(el("p", "excerpt", thread.excerpt));
+            list.appendChild(item);
+          }
+          $("threads-empty").classList.toggle("hidden", payload.items.length > 0);
+        }
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            const payload = await response.json();
+            $("who").textContent = payload.user.name + " · " + payload.user.role;
+            $("who").classList.remove("hidden");
+            $("nav-logout").classList.remove("hidden");
+            $("nav-login").classList.add("hidden");
+            $("nav-register").classList.add("hidden");
+          } catch {
+            $("who").classList.add("hidden");
+            $("nav-logout").classList.add("hidden");
+            $("nav-login").classList.remove("hidden");
+            $("nav-register").classList.remove("hidden");
+          }
+        }
+
+        $("nav-logout").addEventListener("click", async function () {
+          try {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            });
+          } catch {
+            /* 网络失败也按登出处理：服务端会话仍可能有效，刷新后会重新判定 */
+          }
+          window.location.reload();
+        });
+
+        loadBoards().catch((error) => setMessage(error.message, "error"));
+        loadThreads().catch((error) => setMessage(error.message, "error"));
+        refreshAuth();
+      })();
+    </script>
+  </body>
+</html>

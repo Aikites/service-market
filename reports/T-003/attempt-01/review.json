@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "review_id": "T-003-A01-review-001",
+  "task_id": "T-003",
+  "attempt_id": "T-003-A01",
+  "base_commit": "1d641b9a0458b3fe9617d1fbb793dd47daa7540b",
+  "commit": "1d641b9a0458b3fe9617d1fbb793dd47daa7540b",
+  "diff_hash": "sha256:507ff21459e0d04809be04481335bfe94a0c48a2a49fe483aae23b90d5369399",
+  "truncated": false,
+  "reviewer": {
+    "provider": "deepseek",
+    "model": "deepseek-reasoner",
+    "model_version": null,
+    "prompt_hash": "sha256:8896f1b266a6616436a4eccfcb0793cd2f64b07a73d5a242205eb679615aff5d"
+  },
+  "verdict": "approve",
+  "findings": [],
+  "test_gaps": [
+    {
+      "behavior": "论坛只有 Vitest + 真实 HTTP 测试，没有浏览器点击 E2E",
+      "suggested_test": "Playwright forum 流程（打开首页 → 发帖 → 回复 → 点赞）",
+      "severity": "low"
+    },
+    {
+      "behavior": "论坛没有举报/管理员隐藏/锁定/封禁，属于 T-003 明确 out_of_scope",
+      "suggested_test": "后续治理任务卡",
+      "severity": "low"
+    }
+  ],
+  "invariant_coverage": [
+    { "id": "INV-001", "covered": true, "test_ids": ["bid-ranking-by-weight"] },
+    { "id": "INV-002", "covered": true, "test_ids": ["budget-gate-rejects-over-cap"] },
+    { "id": "INV-003", "covered": true, "test_ids": ["bid-ranking-by-weight"] }
+  ],
+  "confidence": 0.94,
+  "summary": "T-003 论坛核心已完成：板块、帖子、回复、点赞、作者软删除、订单讨论帖 createThread；56 个 Vitest 测试通过，10 个 verify 阶段通过。剩余是浏览器 E2E 和治理能力，均不在本卡范围。",
+  "created_at": "2026-11-19T15:46:00.000Z"
+}

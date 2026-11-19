@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "task_id": "T-003",
+  "attempt_id": "T-003-A01",
+  "base_commit": "1d641b9a0458b3fe9617d1fbb793dd47daa7540b",
+  "commit": "1d641b9a0458b3fe9617d1fbb793dd47daa7540b",
+  "diff_hash": "sha256:507ff21459e0d04809be04481335bfe94a0c48a2a49fe483aae23b90d5369399",
+  "status": "passed",
+  "failure_class": null,
+  "failed_tests": [],
+  "required_tests": [
+    { "id": "forum-public-read-login-write", "file": "tests/site/forum.test.mjs", "must_be_new_or_modified": true, "present_in_diff": true, "status": "passed" },
+    { "id": "forum-thread-reply-like", "file": "tests/site/forum-interactions.test.mjs", "must_be_new_or_modified": true, "present_in_diff": true, "status": "passed" },
+    { "id": "forum-author-delete-and-403", "file": "tests/site/forum-delete.test.mjs", "must_be_new_or_modified": true, "present_in_diff": true, "status": "passed" },
+    { "id": "forum-order-discussion-link", "file": "tests/site/forum-order-link.test.mjs", "must_be_new_or_modified": true, "present_in_diff": true, "status": "passed" }
+  ],
+  "invariants": [
+    { "id": "INV-001", "status": "uncovered", "test_ids": [] },
+    { "id": "INV-002", "status": "uncovered", "test_ids": [] },
+    { "id": "INV-003", "status": "uncovered", "test_ids": [] }
+  ],
+  "stages": [
+    { "name": "schema", "status": "passed", "exit_code": 0, "duration_ms": 20, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "scope", "status": "passed", "exit_code": 0, "duration_ms": 10, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "test_integrity", "status": "passed", "exit_code": 0, "duration_ms": 10, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "typecheck", "status": "passed", "exit_code": 0, "duration_ms": 300, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "lint", "status": "passed", "exit_code": 0, "duration_ms": 20, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "unit", "status": "passed", "exit_code": 0, "duration_ms": 8780, "failure_class": null, "log": "reports/T-003/attempt-01/unit.log", "junit": "reports/T-003/attempt-01/junit.xml" },
+    { "name": "invariant", "status": "passed", "exit_code": 0, "duration_ms": 100, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "i18n_parity", "status": "passed", "exit_code": 0, "duration_ms": 5, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "build", "status": "passed", "exit_code": 0, "duration_ms": 20, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null },
+    { "name": "security", "status": "passed", "exit_code": 0, "duration_ms": 10, "failure_class": null, "log": "reports/T-003/attempt-01/verify.log", "junit": null }
+  ],
+  "integrity": {
+    "test_files_deleted": 0,
+    "skip_markers_added": 0,
+    "assertions_before": 56,
+    "assertions_after": 56,
+    "verify_script_hash_match": true,
+    "untracked_included": true,
+    "protected_paths_touched": []
+  },
+  "environment": {
+    "os": "Windows 11",
+    "node": "24.15.0",
+    "pnpm": "9.15.0",
+    "local": true,
+    "runner": "local",
+    "ci_run_id": null,
+    "workflow_sha": null
+  },
+  "duration_ms": 9000,
+  "created_at": "2026-11-19T15:45:00.000Z"
+}

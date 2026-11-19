@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="56" failures="0" errors="0" time="6.922">
+    <testsuite name="tests/auth/login.test.mjs" timestamp="2026-11-19T15:42:06.124Z" hostname="DESKTOP-4LCDL5J" tests="4" failures="0" errors="0" skipped="0" time="1.2022919">
+        <testcase classname="tests/auth/login.test.mjs" name="登录接口 &gt; 正确密码返回 200、user 和新的会话 Cookie" time="0.1954949">
+        </testcase>
+        <testcase classname="tests/auth/login.test.mjs" name="登录接口 &gt; 错误密码与不存在邮箱都返回同一个 401 文案" time="0.2179141">
+        </testcase>
+        <testcase classname="tests/auth/login.test.mjs" name="登录接口 &gt; 连续 5 次失败后第 6 次返回 429 且带 Retry-After" time="0.319441">
+        </testcase>
+        <testcase classname="tests/auth/login.test.mjs" name="登录接口 &gt; 成功登录会清空失败计数，之后的错误密码回到 401" time="0.2769146">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/auth/register.test.mjs" timestamp="2026-11-19T15:42:06.129Z" hostname="DESKTOP-4LCDL5J" tests="5" failures="0" errors="0" skipped="0" time="0.8687487">
+        <testcase classname="tests/auth/register.test.mjs" name="注册接口 &gt; 合法注册返回 201、role=USER、HttpOnly Cookie，且只存 scrypt 哈希" time="0.1732741">
+        </testcase>
+        <testcase classname="tests/auth/register.test.mjs" name="注册接口 &gt; 重复邮箱返回 409，且大小写视为同一邮箱" time="0.1270663">
+        </testcase>
+        <testcase classname="tests/auth/register.test.mjs" name="注册接口 &gt; 弱口令 / 短密码 / 纯数字返回 400" time="0.0131611">
+        </testcase>
+        <testcase classname="tests/auth/register.test.mjs" name="注册接口 &gt; 客户端传 role=ADMIN 被忽略，注册结果仍是 USER" time="0.115588">
+        </testcase>
+        <testcase classname="tests/auth/register.test.mjs" name="注册接口 &gt; 非法邮箱返回 400，且不创建用户" time="0.0055179">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/auth/role-middleware.test.mjs" timestamp="2026-11-19T15:42:06.131Z" hostname="DESKTOP-4LCDL5J" tests="5" failures="0" errors="0" skipped="0" time="1.0866435">
+        <testcase classname="tests/auth/role-middleware.test.mjs" name="角色中间件与管理页 &gt; 匿名访问 /admin.html 返回 302 到登录页" time="0.0424985">
+        </testcase>
+        <testcase classname="tests/auth/role-middleware.test.mjs" name="角色中间件与管理页 &gt; USER 访问 /admin.html 返回 403，ADMIN 返回 200" time="0.2282329">
+        </testcase>
+        <testcase classname="tests/auth/role-middleware.test.mjs" name="角色中间件与管理页 &gt; 客户端传 role=ADMIN 不能提权，管理页仍 403" time="0.1011564">
+        </testcase>
+        <testcase classname="tests/auth/role-middleware.test.mjs" name="角色中间件与管理页 &gt; requireUser 无会话返回 401，requireAdmin 对 USER 返回 403" time="0.1084019">
+        </testcase>
+        <testcase classname="tests/auth/role-middleware.test.mjs" name="角色中间件与管理页 &gt; USER 可以用密码登录，但登录本身不改变角色" time="0.1897515">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/auth/session-expiry.test.mjs" timestamp="2026-11-19T15:42:06.133Z" hostname="DESKTOP-4LCDL5J" tests="5" failures="0" errors="0" skipped="0" time="1.1349508">
+        <testcase classname="tests/auth/session-expiry.test.mjs" name="会话有效期、登出与轮换 &gt; 有效会话访问 /api/auth/me 返回 200" time="0.160828">
+        </testcase>
+        <testcase classname="tests/auth/session-expiry.test.mjs" name="会话有效期、登出与轮换 &gt; 第二次登录轮换旧会话，旧 Cookie 失效且服务端只存 token 哈希" time="0.2030222">
+        </testcase>
+        <testcase classname="tests/auth/session-expiry.test.mjs" name="会话有效期、登出与轮换 &gt; 篡改过的 token 返回 401" time="0.0899575">
+        </testcase>
+        <testcase classname="tests/auth/session-expiry.test.mjs" name="会话有效期、登出与轮换 &gt; 服务端过期会话按未登录处理" time="0.1106021">
+        </testcase>
+        <testcase classname="tests/auth/session-expiry.test.mjs" name="会话有效期、登出与轮换 &gt; 登出后旧 Cookie 返回 401，并清 Cookie" time="0.1078616">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/bid/budget-guard.test.mjs" timestamp="2026-11-19T15:42:06.134Z" hostname="DESKTOP-4LCDL5J" tests="9" failures="0" errors="0" skipped="0" time="0.0174705">
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 空 state 标记 empty_state，缺失 state 标记 assumed_zero" time="0.0045112">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 从 state 读出已花费并计算剩余" time="0.0008151">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 已花费超过上限时剩余按 0 截断，不出现负数" time="0.0004362">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 损坏 state 或上限不一致必须显式报错" time="0.0028315">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 超过单任务上限判 G3，超过当日剩余判 G4" time="0.0026206">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 闸门阈值来自标书和 policy，不是硬编码" time="0.0010969">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 报价恰好等于上限时放行，剩余为 0 时只拦超额报价" time="0.0018621">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 复算成本与价格表一致，未知模型返回 null" time="0.0003116">
+        </testcase>
+        <testcase classname="tests/bid/budget-guard.test.mjs" name="预算闸门 &gt; 日上限变化会同步改变可用余额" time="0.0011447">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/bid/review-bids.test.mjs" timestamp="2026-11-19T15:42:06.139Z" hostname="DESKTOP-4LCDL5J" tests="10" failures="0" errors="0" skipped="0" time="0.0514962">
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 三项权重必须归一且都在 0~1 区间" time="0.0065102">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 超预算投标被 G3/G4 废标，合格投标按权重排出 0.57 / 0.55" time="0.0089911">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 单项得分按 min/max 线性归一，公式与标书一致" time="0.0006218">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 方案质量按 rubric 命中条数计分" time="0.0009177">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 总分、报价、周期都相同时按 agent_id 字典序稳定排序" time="0.0234191">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 合格投标少于 min_bids 时不产生中标" time="0.0017087">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 同一批投标重复评审结果完全一致" time="0.0024525">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; G1/G2/G5/G6/G7/G8 各自能拦住对应投标" time="0.0023788">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 允许路径内的投标不触发 G7" time="0.0009893">
+        </testcase>
+        <testcase classname="tests/bid/review-bids.test.mjs" name="竞标评分与定标 &gt; 标书解析只认正文里带 bidding 的 JSON 块" time="0.0013329">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/site/forum-delete.test.mjs" timestamp="2026-11-19T15:42:06.142Z" hostname="DESKTOP-4LCDL5J" tests="3" failures="0" errors="0" skipped="0" time="0.9224019">
+        <testcase classname="tests/site/forum-delete.test.mjs" name="论坛：作者软删除 &gt; 作者删除后列表与详情不可见，记录只标 DELETED" time="0.2489585">
+        </testcase>
+        <testcase classname="tests/site/forum-delete.test.mjs" name="论坛：作者软删除 &gt; 非作者删除 403，未登录删除 401" time="0.2625863">
+        </testcase>
+        <testcase classname="tests/site/forum-delete.test.mjs" name="论坛：作者软删除 &gt; 重复删除已删除的帖子返回 404" time="0.1303207">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/site/forum-interactions.test.mjs" timestamp="2026-11-19T15:42:06.143Z" hostname="DESKTOP-4LCDL5J" tests="4" failures="0" errors="0" skipped="0" time="1.1039046">
+        <testcase classname="tests/site/forum-interactions.test.mjs" name="论坛：回复与点赞 &gt; 回复后详情立即可见，回复按时间正序" time="0.3783096">
+        </testcase>
+        <testcase classname="tests/site/forum-interactions.test.mjs" name="论坛：回复与点赞 &gt; 空回复与超长回复返回 400" time="0.1241791">
+        </testcase>
+        <testcase classname="tests/site/forum-interactions.test.mjs" name="论坛：回复与点赞 &gt; 点赞两次切换为取消，likes 不重复" time="0.132557">
+        </testcase>
+        <testcase classname="tests/site/forum-interactions.test.mjs" name="论坛：回复与点赞 &gt; 同一用户重复点赞只保留一条记录" time="0.1266652">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/site/forum-order-link.test.mjs" timestamp="2026-11-19T15:42:06.145Z" hostname="DESKTOP-4LCDL5J" tests="5" failures="0" errors="0" skipped="0" time="0.6031413">
+        <testcase classname="tests/site/forum-order-link.test.mjs" name="论坛：订单讨论帖关联（T-004 复用点） &gt; createThread 写入 refType=ORDER/refId，HTTP 详情返回该关联" time="0.0364154">
+        </testcase>
+        <testcase classname="tests/site/forum-order-link.test.mjs" name="论坛：订单讨论帖关联（T-004 复用点） &gt; 订单讨论帖出现在 demand 板块列表" time="0.0069868">
+        </testcase>
+        <testcase classname="tests/site/forum-order-link.test.mjs" name="论坛：订单讨论帖关联（T-004 复用点） &gt; 置顶帖子排在列表最前面" time="0.0221358">
+        </testcase>
+        <testcase classname="tests/site/forum-order-link.test.mjs" name="论坛：订单讨论帖关联（T-004 复用点） &gt; refType/refId 必须成对且合法" time="0.0048986">
+        </testcase>
+        <testcase classname="tests/site/forum-order-link.test.mjs" name="论坛：订单讨论帖关联（T-004 复用点） &gt; 缺少 authorId 时拒绝创建（未登录）" time="0.000711">
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/site/forum.test.mjs" timestamp="2026-11-19T15:42:06.147Z" hostname="DESKTOP-4LCDL5J" tests="6" failures="0" errors="0" skipped="0" time="0.6878551">
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; GET /api/forum/boards 公开返回三个板块" time="0.0573482">
+        </testcase>
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; GET /api/forum/threads 公开可读，返回分页字段" time="0.0096007">
+        </testcase>
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; 未登录发帖 401；登录后发帖 201，并出现在列表与详情" time="0.1550779">
+        </testcase>
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; 标题 3 字、正文 9 字、未知板块均返回 400" time="0.1091618">
+        </testcase>
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; GET /api/forum/threads/:id 未知 id 返回 404" time="0.0030068">
+        </testcase>
+        <testcase classname="tests/site/forum.test.mjs" name="论坛：公开读 + 登录写 &gt; forum 页面路由返回 HTML，T-001 只读接口保持不变" time="0.0211063">
+        </testcase>
+    </testsuite>
+</testsuites>

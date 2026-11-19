@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>帖子 · 论坛</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 900px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      .panel { margin-bottom: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+      h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.3; }
+      .meta { color: var(--muted); font-size: 12px; }
+      .body { margin: 14px 0 0; white-space: pre-wrap; word-break: break-word; }
+      .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+      .actions button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .actions button.liked { border-color: var(--good); color: var(--good); }
+      .actions button.danger { border-color: rgba(251, 113, 133, 0.6); color: var(--bad); }
+      h2 { margin: 0 0 12px; font-size: 15px; }
+      .reply { padding: 12px 0; border-bottom: 1px solid var(--line); }
+      .reply:last-child { border-bottom: 0; }
+      .reply .body { margin: 6px 0 0; font-size: 14px; }
+      textarea {
+        width: 100%; min-height: 96px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+        background: var(--soft); color: var(--text); font: inherit; resize: vertical;
+      }
+      textarea:focus { outline: 2px solid rgba(56, 189, 248, 0.45); outline-offset: 1px; }
+      .submit { margin-top: 10px; padding: 9px 14px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121d; font: inherit; font-weight: 700; cursor: pointer; }
+      .submit:disabled { opacity: 0.55; cursor: not-allowed; }
+      .message { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+      .empty { color: var(--muted); font-size: 13px; }
+      .pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+      .pager button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/">竞标大厅</a>
+          <a class="active" href="/forum">论坛</a>
+          <a href="/forum/new">发帖</a>
+        </div>
+        <div class="nav">
+          <span class="who hidden" id="who"></span>
+          <a id="nav-login" href="/login">登录</a>
+          <a id="nav-register" href="/register">注册</a>
+          <button class="hidden" id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <h1 id="thread-title">正在加载…</h1>
+        <div class="meta" id="thread-meta"></div>
+        <div class="body" id="thread-content"></div>
+        <div class="actions">
+          <button id="like" type="button">赞 <span id="like-count">0</span></button>
+          <a id="board-link" href="/forum">返回板块</a>
+          <button class="danger hidden" id="delete" type="button">删除本帖</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>回复（<span id="reply-total">0</span>）</h2>
+        <div id="replies"></div>
+        <p class="empty hidden" id="replies-empty">还没有回复，登录后来说两句。</p>
+        <div class="pager">
+          <span id="page-info">第 1 / 1 页</span>
+          <span>
+            <button id="prev" type="button">上一页</button>
+            <button id="next" type="button">下一页</button>
+          </span>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>写回复</h2>
+        <form id="reply-form">
+          <textarea id="reply-content" maxlength="2000" placeholder="登录后可回复（1–2000 字）"></textarea>
+          <button class="submit" id="reply-submit" type="submit">发表回复</button>
+        </form>
+        <p class="message" id="message" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+    <script>
+      // 帖子详情：正文 + 回复 + 点赞 + 作者删除。用户内容一律 textContent，避免 XSS。
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        const threadId = decodeURIComponent((window.location.pathname.split("/").filter(Boolean).pop() || ""));
+        let page = 1;
+        let totalPages = 1;
+        let current = null;
+        let me = null;
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text != null) node.textContent = text;
+          return node;
+        }
+
+        function formatTime(value) {
+          const time = new Date(value);
+          return Number.isNaN(time.getTime()) ? "" : time.toLocaleString("zh-CN", { hour12: false });
+        }
+
+        function gotoLogin() {
+          window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+        }
+
+        function renderThread(thread) {
+          current = thread;
+          document.title = thread.title + " · 论坛";
+          $("thread-title").textContent = thread.title;
+          $("thread-content").textContent = thread.content;
+
+          const meta = [
+            thread.authorName,
+            formatTime(thread.createdAt),
+            thread.boardName,
+            thread.replyCount + " 回复",
+            thread.likeCount + " 赞",
+          ];
+          if (thread.refType && thread.refId) meta.push(thread.refType + " " + thread.refId);
+          $("thread-meta").textContent = meta.join(" · ");
+
+          $("board-link").href = "/forum/board/" + encodeURIComponent(thread.boardSlug);
+          $("like-count").textContent = thread.likeCount;
+          $("like").classList.toggle("liked", Boolean(thread.liked));
+          $("delete").classList.toggle("hidden", !me || me.id !== thread.authorId);
+        }
+
+        function renderReplies(replies) {
+          page = replies.page;
+          totalPages = replies.totalPages;
+          $("reply-total").textContent = replies.total;
+
+          const container = $("replies");
+          container.textContent = "";
+          for (const reply of replies.items) {
+            const item = el("div", "reply");
+            item.appendChild(
+              el("div", "meta", "#" + reply.id.slice(-6) + " · " + reply.authorName + " · " + formatTime(reply.createdAt))
+            );
+            item.appendChild(el("div", "body", reply.content));
+            container.appendChild(item);
+          }
+
+          $("replies-empty").classList.toggle("hidden", replies.items.length > 0);
+          $("page-info").textContent = "第 " + page + " / " + totalPages + " 页";
+          $("prev").disabled = page <= 1;
+          $("next").disabled = page >= totalPages;
+        }
+
+        async function loadThread() {
+          const response = await fetch(
+            "/api/forum/threads/" + encodeURIComponent(threadId) + "?page=" + page,
+            { headers: { accept: "application/json" } }
+          );
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "帖子加载失败");
+          renderThread(payload.thread);
+          renderReplies(payload.replies);
+        }
+
+        function reload() {
+          loadThread().catch((error) => setMessage(error.message, "error"));
+        }
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            const payload = await response.json();
+            me = payload.user;
+            $("who").textContent = me.name + " · " + me.role;
+            $("who").classList.remove("hidden");
+            $("nav-logout").classList.remove("hidden");
+            $("nav-login").classList.add("hidden");
+            $("nav-register").classList.add("hidden");
+          } catch {
+            me = null;
+            $("who").classList.add("hidden");
+            $("nav-logout").classList.add("hidden");
+            $("nav-login").classList.remove("hidden");
+            $("nav-register").classList.remove("hidden");
+          }
+        }
+
+        async function toggleLike() {
+          try {
+            const response = await fetch(
+              "/api/forum/threads/" + encodeURIComponent(threadId) + "/like",
+              { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+            );
+            if (response.status === 401) {
+              gotoLogin();
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "点赞失败", "error");
+              return;
+            }
+            $("like-count").textContent = payload.likeCount;
+            $("like").classList.toggle("liked", Boolean(payload.liked));
+            setMessage(payload.liked ? "已点赞" : "已取消点赞", "ok");
+          } catch {
+            setMessage("网络异常，请稍后重试。", "error");
+          }
+        }
+
+        async function removeThread() {
+          if (!window.confirm("删除后帖子会从论坛隐藏（软删除），确定？")) return;
+          try {
+            const response = await fetch("/api/forum/threads/" + encodeURIComponent(threadId), {
+              method: "DELETE",
+            });
+            if (response.status === 401) {
+              gotoLogin();
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "删除失败", "error");
+              return;
+            }
+            const slug = current && current.boardSlug ? current.boardSlug : "";
+            window.location.href = slug ? "/forum/board/" + encodeURIComponent(slug) : "/forum";
+          } catch {
+            setMessage("网络异常，请稍后重试。", "error");
+          }
+        }
+
+        async function submitReply(event) {
+          event.preventDefault();
+          const button = $("reply-submit");
+          const content = $("reply-content").value;
+          button.disabled = true;
+          try {
+            const response = await fetch(
+              "/api/forum/threads/" + encodeURIComponent(threadId) + "/replies",
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ content: content }),
+              }
+            );
+            if (response.status === 401) {
+              gotoLogin();
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "回复失败", "error");
+              return;
+            }
+            $("reply-content").value = "";
+            page = Math.max(1, Math.ceil((payload.reply.replyCount || 1) / 20));
+            setMessage("回复已发布", "ok");
+            reload();
+          } catch {
+            setMessage("网络异常，请稍后重试。", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        $("like").addEventListener("click", toggleLike);
+        $("delete").addEventListener("click", removeThread);
+        $("reply-form").addEventListener("submit", submitReply);
+        $("prev").addEventListener("click", function () {
+          if (page <= 1) return;
+          page -= 1;
+          reload();
+        });
+        $("next").addEventListener("click", function () {
+          if (page >= totalPages) return;
+          page += 1;
+          reload();
+        });
+        $("nav-logout").addEventListener("click", async function () {
+          try {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            });
+          } catch {
+            /* 网络失败也按登出处理：服务端会话仍可能有效，刷新后会重新判定 */
+          }
+          window.location.reload();
+        });
+
+        // 先确定当前用户，再渲染帖子，保证「删除本帖」只在作者可见。
+        refreshAuth().then(function () {
+          return loadThread();
+        }).catch(function (error) {
+          setMessage(error.message, "error");
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureAdminUser } from './src/auth/admin.mjs';
 import { getSession } from './src/auth/middleware.mjs';
 import { handleAuthRoute } from './src/auth/routes.mjs';
+import { handleForumRoute } from './src/forum/routes.mjs';
 import {
   buildBudgetContext,
   buildPricingIndex,
@@ -17,7 +18,7 @@ import {
 } from './src/bid/index.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = process.env.HOST || '0.0.0.0';
 const parsedPort = Number(process.env.PORT);
 const PORT =
   Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 3000;
@@ -261,8 +262,11 @@ async function handle(req, res) {
   const method = req.method || 'GET';
 
   let pathname;
+  let searchParams;
   try {
-    pathname = decodeURIComponent(new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname);
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    pathname = decodeURIComponent(url.pathname);
+    searchParams = url.searchParams;
   } catch {
     return sendJson(res, 400, { ok: false, error: '请求路径非法' }, method);
   }
@@ -270,6 +274,12 @@ async function handle(req, res) {
   // 认证接口是唯一的写入口；其余路径仍按 T-001 的只读规则处理。
   if (pathname.startsWith('/api/auth/')) {
     const handled = await handleAuthRoute(req, res, pathname);
+    if (handled) return;
+  }
+
+  // T-003 论坛：公开读 + 登录写（写接口内部用 requireUser），先于只读方法闸门。
+  if (pathname === '/api/forum' || pathname.startsWith('/api/forum/')) {
+    const handled = await handleForumRoute(req, res, pathname, searchParams);
     if (handled) return;
   }
 
@@ -320,6 +330,23 @@ async function handle(req, res) {
 
     if (pathname === '/register' || pathname === '/register.html') {
       return sendFile(res, 'register.html', method);
+    }
+
+    // T-003 论坛页面：静态壳，slug/id 由前端从 location.pathname 读取。
+    if (pathname === '/forum' || pathname === '/forum.html') {
+      return sendFile(res, 'forum.html', method);
+    }
+
+    if (pathname === '/forum/new' || pathname === '/forum/new.html') {
+      return sendFile(res, 'forum-new.html', method);
+    }
+
+    if (/^\/forum\/board\/[^/]+$/.test(pathname)) {
+      return sendFile(res, 'forum-board.html', method);
+    }
+
+    if (/^\/forum\/thread\/[^/]+$/.test(pathname)) {
+      return sendFile(res, 'forum-thread.html', method);
     }
 
     if (pathname === '/admin.html') {

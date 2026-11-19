@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>发帖 · 论坛</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 760px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      .panel { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+      h1 { margin: 0 0 6px; font-size: 24px; }
+      .lede { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+      form { display: grid; gap: 14px; }
+      label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+      input, select, textarea {
+        width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+        background: var(--soft); color: var(--text); font: inherit;
+      }
+      textarea { min-height: 200px; resize: vertical; }
+      input:focus, select:focus, textarea:focus { outline: 2px solid rgba(56, 189, 248, 0.45); outline-offset: 1px; }
+      button { padding: 11px 16px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121d; font: inherit; font-weight: 700; cursor: pointer; }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+      .hint { color: var(--muted); font-size: 12px; }
+      .message { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/">竞标大厅</a>
+          <a class="active" href="/forum">论坛</a>
+        </div>
+        <div class="nav">
+          <span class="who hidden" id="who"></span>
+          <a id="nav-login" href="/login">登录</a>
+          <a id="nav-register" href="/register">注册</a>
+          <button class="hidden" id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <h1>发帖</h1>
+        <p class="lede">标题 4–80 字，正文 10–5000 字。登录后才能发帖。</p>
+
+        <form id="thread-form" novalidate>
+          <label>
+            板块
+            <select id="board" required></select>
+          </label>
+          <label>
+            标题
+            <input id="title" type="text" maxlength="80" placeholder="4–80 个字符" required />
+          </label>
+          <label>
+            正文
+            <textarea id="content" maxlength="5000" placeholder="10–5000 个字符"></textarea>
+          </label>
+          <div>
+            <button id="submit" type="submit">发布</button>
+            <span class="hint">发布后可自行删除（软删除，不物理删除）。</span>
+          </div>
+        </form>
+
+        <p class="message" id="message" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+    <script>
+      // 发帖页：未登录直接跳 /login?next=...；发布成功后进入帖子详情。
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        const preset = new URLSearchParams(window.location.search).get("board") || "";
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function nextPath() {
+          const search = preset ? "?board=" + encodeURIComponent(preset) : "";
+          return "/forum/new" + search;
+        }
+
+        function gotoLogin() {
+          window.location.href = "/login?next=" + encodeURIComponent(nextPath());
+        }
+
+        async function loadBoards() {
+          const response = await fetch("/api/forum/boards", { headers: { accept: "application/json" } });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "板块加载失败");
+
+          const select = $("board");
+          select.textContent = "";
+          for (const board of payload.boards) {
+            const option = document.createElement("option");
+            option.value = board.slug;
+            option.textContent = board.name;
+            if (board.slug === preset) option.selected = true;
+            select.appendChild(option);
+          }
+        }
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            const payload = await response.json();
+            $("who").textContent = payload.user.name + " · " + payload.user.role;
+            $("who").classList.remove("hidden");
+            $("nav-logout").classList.remove("hidden");
+            $("nav-login").classList.add("hidden");
+            $("nav-register").classList.add("hidden");
+            return payload.user;
+          } catch {
+            return null;
+          }
+        }
+
+        $("nav-logout").addEventListener("click", async function () {
+          try {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            });
+          } catch {
+            /* 网络失败也按登出处理：服务端会话仍可能有效，刷新后会重新判定 */
+          }
+          window.location.reload();
+        });
+
+        $("thread-form").addEventListener("submit", async function (event) {
+          event.preventDefault();
+          const submit = $("submit");
+          submit.disabled = true;
+          setMessage("", "");
+          try {
+            const response = await fetch("/api/forum/threads", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                boardSlug: $("board").value,
+                title: $("title").value,
+                content: $("content").value,
+              }),
+            });
+            if (response.status === 401) {
+              gotoLogin();
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "发布失败", "error");
+              return;
+            }
+            setMessage("发布成功，正在跳转…", "ok");
+            window.location.href = "/forum/thread/" + encodeURIComponent(payload.thread.id);
+          } catch {
+            setMessage("网络异常，请稍后重试。", "error");
+          } finally {
+            submit.disabled = false;
+          }
+        });
+
+        loadBoards().catch(function (error) {
+          setMessage(error.message, "error");
+        });
+
+        refreshAuth().then(function (user) {
+          if (!user) gotoLogin();
+        });
+      })();
+    </script>
+  </body>
+</html>

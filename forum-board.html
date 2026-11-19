@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>板块 · 论坛</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 1040px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+      h1 { margin: 0 0 6px; font-size: 26px; }
+      .lede { margin: 0; color: var(--muted); font-size: 13px; }
+      .button { display: inline-block; padding: 9px 14px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121d; font: inherit; font-weight: 700; cursor: pointer; }
+      .panel { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+      .list { margin: 0; padding: 0; list-style: none; }
+      .list li { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+      .list li:last-child { border-bottom: 0; }
+      .thread-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; }
+      .thread-title a { color: var(--text); }
+      .thread-title a:hover { color: var(--accent); }
+      .tag { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 11px; }
+      .tag.pinned { border-color: var(--good); color: var(--good); }
+      .meta { margin-top: 4px; color: var(--muted); font-size: 12px; }
+      .excerpt { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+      .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+      .pager button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .message { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+      .empty { padding: 22px 16px; color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/">竞标大厅</a>
+          <a class="active" href="/forum">论坛</a>
+          <a id="nav-new" href="/forum/new">发帖</a>
+        </div>
+        <div class="nav">
+          <span class="who hidden" id="who"></span>
+          <a id="nav-login" href="/login">登录</a>
+          <a id="nav-register" href="/register">注册</a>
+          <button class="hidden" id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <div class="head">
+        <div>
+          <h1 id="board-name">板块</h1>
+          <p class="lede" id="board-desc">正在加载…</p>
+        </div>
+        <a class="button" id="new-thread" href="/forum/new">发帖</a>
+      </div>
+
+      <section class="panel">
+        <ul class="list" id="threads"></ul>
+        <p class="empty hidden" id="threads-empty">这个板块还没有帖子。</p>
+        <div class="pager">
+          <span id="page-info">第 1 / 1 页</span>
+          <span>
+            <button id="prev" type="button">上一页</button>
+            <button id="next" type="button">下一页</button>
+          </span>
+        </div>
+      </section>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      // 板块页：slug 来自 /forum/board/<slug>，帖子列表每页 20 条。用户内容一律 textContent。
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        const slug = decodeURIComponent((window.location.pathname.split("/").filter(Boolean).pop() || ""));
+        let page = 1;
+        let totalPages = 1;
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text != null) node.textContent = text;
+          return node;
+        }
+
+        function formatTime(value) {
+          const time = new Date(value);
+          return Number.isNaN(time.getTime()) ? "" : time.toLocaleString("zh-CN", { hour12: false });
+        }
+
+        async function loadBoard() {
+          const response = await fetch("/api/forum/boards", { headers: { accept: "application/json" } });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "板块加载失败");
+          const board = (payload.boards || []).find((item) => item.slug === slug);
+          if (!board) throw new Error("板块不存在");
+
+          $("board-name").textContent = board.name;
+          $("board-desc").textContent = board.description || "";
+          $("new-thread").href = "/forum/new?board=" + encodeURIComponent(board.slug);
+          $("nav-new").href = "/forum/new?board=" + encodeURIComponent(board.slug);
+          document.title = board.name + " · 论坛";
+        }
+
+        async function loadThreads() {
+          const query = "board=" + encodeURIComponent(slug) + "&page=" + page;
+          const response = await fetch("/api/forum/threads?" + query, { headers: { accept: "application/json" } });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "帖子加载失败");
+
+          page = payload.page;
+          totalPages = payload.totalPages;
+
+          const list = $("threads");
+          list.textContent = "";
+          for (const thread of payload.items) {
+            const item = el("li");
+            const title = el("div", "thread-title");
+            if (thread.pinned) title.appendChild(el("span", "tag pinned", "置顶"));
+            if (thread.refType === "ORDER") title.appendChild(el("span", "tag", "订单讨论"));
+            const link = el("a", null, thread.title);
+            link.href = "/forum/thread/" + encodeURIComponent(thread.id);
+            title.appendChild(link);
+            item.appendChild(title);
+            const meta =
+              thread.authorName + " · " + formatTime(thread.createdAt) + " · " +
+              thread.replyCount + " 回复 · " + thread.likeCount + " 赞";
+            item.appendChild(el("div", "meta", meta));
+            item.appendChild(el("p", "excerpt", thread.excerpt));
+            list.appendChild(item);
+          }
+
+          $("threads-empty").classList.toggle("hidden", payload.items.length > 0);
+          $("page-info").textContent = "第 " + page + " / " + totalPages + " 页 · 共 " + payload.total + " 帖";
+          $("prev").disabled = page <= 1;
+          $("next").disabled = page >= totalPages;
+        }
+
+        function reload() {
+          loadThreads().catch((error) => setMessage(error.message, "error"));
+        }
+
+        $("prev").addEventListener("click", function () {
+          if (page <= 1) return;
+          page -= 1;
+          reload();
+        });
+
+        $("next").addEventListener("click", function () {
+          if (page >= totalPages) return;
+          page += 1;
+          reload();
+        });
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            const payload = await response.json();
+            $("who").textContent = payload.user.name + " · " + payload.user.role;
+            $("who").classList.remove("hidden");
+            $("nav-logout").classList.remove("hidden");
+            $("nav-login").classList.add("hidden");
+            $("nav-register").classList.add("hidden");
+          } catch {
+            $("who").classList.add("hidden");
+            $("nav-logout").classList.add("hidden");
+            $("nav-login").classList.remove("hidden");
+            $("nav-register").classList.remove("hidden");
+          }
+        }
+
+        $("nav-logout").addEventListener("click", async function () {
+          try {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            });
+          } catch {
+            /* 网络失败也按登出处理：服务端会话仍可能有效，刷新后会重新判定 */
+          }
+          window.location.reload();
+        });
+
+        loadBoard().catch((error) => setMessage(error.message, "error"));
+        reload();
+        refreshAuth();
+      })();
+    </script>
+  </body>
+</html>
