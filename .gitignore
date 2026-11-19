@@ -39,3 +39,6 @@ Thumbs.db
 # ---- 工作树 ----
 .worktrees/
 
+
+# 本地 tunnel 二进制，不入库
+cloudflared.exe
