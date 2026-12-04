@@ -22,7 +22,8 @@ import {
 import { mutateStore, readStore } from './store.mjs';
 
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
-const REGISTER_MAX_ATTEMPTS = 10;
+const REGISTER_MAX_ATTEMPTS = 30;
+const REGISTER_IP_MAX_ATTEMPTS = 200;
 const LOGIN_WINDOW_MS = 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const MAX_TRACKED_KEYS = 5000;
@@ -32,6 +33,7 @@ const NAME_MIN_LENGTH = 2;
 const NAME_MAX_LENGTH = 30;
 
 const registerAttempts = new Map();
+const registerIpAttempts = new Map();
 const loginFailures = new Map();
 
 function clientIp(req) {
@@ -92,17 +94,26 @@ async function handleRegister(req, res) {
   assertSameOrigin(req);
 
   const ip = clientIp(req);
-  const limit = checkLimit(registerAttempts, ip, REGISTER_WINDOW_MS, REGISTER_MAX_ATTEMPTS);
-  if (limit.limited) {
-    return sendError(res, 429, '注册过于频繁，请稍后再试', { 'retry-after': String(limit.retryAfter) });
+  // 第一层：整站 IP 熔断，阈值给得宽松，只防单机狂刷，不会因为某个用户反复失败就锁死全站。
+  const ipLimit = checkLimit(registerIpAttempts, ip, REGISTER_WINDOW_MS, REGISTER_IP_MAX_ATTEMPTS);
+  if (ipLimit.limited) {
+    return sendError(res, 429, '注册过于频繁，请稍后再试', { 'retry-after': String(ipLimit.retryAfter) });
   }
-  noteAttempt(registerAttempts, ip, REGISTER_WINDOW_MS);
+  noteAttempt(registerIpAttempts, ip, REGISTER_WINDOW_MS);
 
   const body = await readJsonBody(req);
 
   const email = normalizeEmail(body.email);
   const emailProblem = validateEmail(email);
   if (emailProblem) return sendError(res, 400, emailProblem);
+
+  // 第二层：同一 IP + 同一邮箱的重复提交，避免单个人反复试把同伴一起锁住。
+  const key = `${ip}|${email}`;
+  const limit = checkLimit(registerAttempts, key, REGISTER_WINDOW_MS, REGISTER_MAX_ATTEMPTS);
+  if (limit.limited) {
+    return sendError(res, 429, '该邮箱注册尝试过多，请稍后再试', { 'retry-after': String(limit.retryAfter) });
+  }
+  noteAttempt(registerAttempts, key, REGISTER_WINDOW_MS);
 
   const name = String(body.name == null ? '' : body.name).trim();
   const nameLength = [...name].length;

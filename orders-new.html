@@ -19,8 +19,10 @@
       .panel { border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); padding:20px; }
       form { display:grid; gap:14px; }
       label { display:grid; gap:6px; font-size:13px; color:var(--muted); }
-      input, textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#0a1222; color:var(--text); font:inherit; }
+      input, textarea, select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#0a1222; color:var(--text); font:inherit; }
+      input:focus, textarea:focus, select:focus { outline:none; border-color:rgba(56,189,248,.6); box-shadow:0 0 0 3px rgba(56,189,248,.12); }
       textarea { min-height:110px; resize:vertical; }
+      .hint { color:var(--muted); font-size:11.5px; }
       .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
       .message { min-height:20px; font-size:13px; color:var(--muted); }
       .message[data-kind="error"] { color:var(--bad); }
@@ -31,11 +33,12 @@
   <body>
     <div class="shell">
       <h1>发布订单</h1>
-      <p class="muted">一口价，服务商先到先得。预算上限 ¥8.00。</p>
+      <p class="muted">一口价，服务商先到先得。预算不设上限，最少 ¥0.01。</p>
       <nav class="nav">
-        <a class="button" href="/orders">返回抢单大厅</a>
+        <a class="button" href="/hall">发单广场</a>
+        <a class="button" href="/my-orders">我的发单</a>
+        <a class="button" href="/messages">私信</a>
         <a class="button" href="/forum">论坛</a>
-        <a class="button" href="/">竞标评审</a>
       </nav>
 
       <section class="panel">
@@ -47,16 +50,24 @@
             <textarea id="description" name="description" maxlength="1000" required placeholder="写清服务内容、楼层、时间等"></textarea>
           </label>
           <div class="row">
+            <label>分类
+              <select id="category" name="category" required>
+                <option value="">加载中…</option>
+              </select>
+              <span class="hint">选对分类，别人在广场里才能筛到你的单。</span>
+            </label>
             <label>地点
               <input id="location" name="location" maxlength="120" required placeholder="例如：浦东新区某某路" />
             </label>
+          </div>
+          <div class="row">
             <label>预算（元）
-              <input id="price" name="price" type="number" min="0.01" max="8" step="0.01" required placeholder="6.20" />
+              <input id="price" name="price" type="number" min="0.01" step="0.01" required placeholder="6.20" />
+            </label>
+            <label>期望时间（可选）
+              <input id="scheduledAt" name="scheduledAt" type="datetime-local" />
             </label>
           </div>
-          <label>期望时间（可选）
-            <input id="scheduledAt" name="scheduledAt" type="datetime-local" />
-          </label>
           <button class="button primary" id="submit" type="submit">发布订单</button>
           <p id="message" class="message" role="status" aria-live="polite"></p>
         </form>
@@ -77,22 +88,43 @@
           return Math.round(yuan * 100);
         }
 
+        // 分类字典从服务端取，避免和 src/orders/categories.mjs 两处维护。
+        async function loadCategories() {
+          const select = $("category");
+          try {
+            const response = await fetch("/api/orders/categories", { headers: { accept: "application/json" }, cache: "no-store" });
+            const payload = await response.json().catch(() => ({}));
+            const categories = response.ok && payload.ok && Array.isArray(payload.categories) ? payload.categories : [];
+            select.innerHTML = '<option value="">请选择分类</option>'
+              + categories.map((item) => '<option value="' + item.id + '">' + item.label
+                + (item.hint ? "　— " + item.hint : "") + "</option>").join("");
+          } catch {
+            select.innerHTML = '<option value="">分类加载失败，请刷新重试</option>';
+          }
+        }
+
         $("order-form").addEventListener("submit", async (event) => {
           event.preventDefault();
           const title = $("title").value.trim();
           const description = $("description").value.trim();
           const location = $("location").value.trim();
+          const category = $("category").value;
           const priceCents = toCents($("price").value);
           const scheduledRaw = $("scheduledAt").value;
           if (!title || !description || !location || !Number.isInteger(priceCents)) {
             setMessage("请填写完整信息", "error");
             return;
           }
-          if (priceCents < 1 || priceCents > 800) {
-            setMessage("预算需在 ¥0.01–¥8.00 之间", "error");
+          if (!category) {
+            setMessage("请选择一个分类", "error");
+            $("category").focus();
             return;
           }
-          const body = { title, description, location, priceCents };
+          if (priceCents < 1) {
+            setMessage("预算最少 ¥0.01", "error");
+            return;
+          }
+          const body = { title, description, location, category, priceCents };
           if (scheduledRaw) body.scheduledAt = new Date(scheduledRaw).toISOString();
 
           $("submit").disabled = true;
@@ -119,6 +151,8 @@
             $("submit").disabled = false;
           }
         });
+
+        loadCategories();
       })();
     </script>
   </body>

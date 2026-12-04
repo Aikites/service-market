@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>我的发单 · 发单广场</title>
+    <style>
+      :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --good:#34d399; --warn:#fbbf24; --bad:#fb7185; --radius:16px; }
+      * { box-sizing:border-box; }
+      body { margin:0; min-height:100vh; color:var(--text); background:radial-gradient(900px 520px at 12% -10%, rgba(56,189,248,.14), transparent 60%), var(--bg); font:15px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+      .shell { max-width:960px; margin:0 auto; padding:26px 20px 56px; }
+      .nav { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:22px; }
+      .nav .link { display:inline-flex; padding:8px 13px; border:1px solid var(--line); border-radius:999px; background:var(--soft); color:var(--muted); text-decoration:none; font-size:13px; }
+      .nav .link.active { color:#04121d; background:linear-gradient(135deg,#67e8f9,#38bdf8); border-color:transparent; font-weight:700; }
+      .nav .user { margin-left:auto; color:var(--muted); font-size:12px; }
+      .nav .user strong { color:var(--text); }
+      h1 { margin:0 0 6px; font-size:clamp(26px,4vw,36px); }
+      .lede { margin:0 0 18px; color:var(--muted); }
+      .tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+      .tab { padding:8px 14px; border:1px solid var(--line); border-radius:999px; background:var(--soft); color:var(--muted); font-size:13px; cursor:pointer; }
+      .tab[aria-selected="true"] { color:#04121d; background:linear-gradient(135deg,#67e8f9,#38bdf8); border-color:transparent; font-weight:700; }
+      .panel { border:1px solid var(--line); border-radius:var(--radius); background:linear-gradient(180deg,rgba(17,26,46,.96),rgba(11,18,33,.96)); padding:18px 20px 20px; }
+      .panel-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:4px; }
+      .panel-head h2 { margin:0; font-size:16px; }
+      .tag { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); color:var(--muted); font-size:11px; }
+      .credit { display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); color:var(--muted); font-size:11px; font-weight:700; }
+      .credit[data-level="EXCELLENT"] { color:#6ee7b7; border-color:rgba(52,211,153,.45); }
+      .credit[data-level="GOOD"] { color:#7dd3fc; border-color:rgba(56,189,248,.45); }
+      .credit[data-level="FAIR"] { color:var(--warn); border-color:rgba(251,191,36,.45); }
+      .credit[data-level="POOR"] { color:var(--bad); border-color:rgba(251,113,133,.45); }
+      .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }
+      .badge[data-status="OPEN"] { color:var(--accent); background:rgba(56,189,248,.14); }
+      .badge[data-status="CLAIMED"] { color:var(--warn); background:rgba(251,191,36,.14); }
+      .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
+      .badge[data-status="COMPLETED"] { color:var(--good); background:rgba(52,211,153,.14); }
+      .badge[data-status="CANCELLED"] { color:var(--bad); background:rgba(251,113,133,.14); }
+      .list { display:grid; gap:12px; margin-top:12px; }
+      .card { padding:15px 16px; border:1px solid var(--line); border-radius:13px; background:var(--soft); }
+      .card-top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+      .card h3 { margin:0; font-size:15px; }
+      .desc { margin:6px 0 0; color:var(--muted); font-size:13px; white-space:pre-wrap; }
+      .price { color:var(--good); font-weight:700; font-size:16px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+      .meta { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; }
+      .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+      .button { display:inline-flex; align-items:center; padding:7px 12px; border:1px solid var(--line); border-radius:9px; background:var(--soft); color:var(--text); text-decoration:none; font-size:12.5px; cursor:pointer; }
+      .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
+      .button.danger { border-color:rgba(251,113,133,.45); color:var(--bad); }
+      .button:disabled { opacity:.5; cursor:not-allowed; }
+      .state { padding:26px; border:1px dashed var(--line); border-radius:12px; color:var(--muted); text-align:center; font-size:13px; }
+      .lock { margin:10px 0 0; padding:8px 11px; border:1px dashed rgba(251,191,36,.4); border-radius:9px; background:rgba(251,191,36,.07); color:var(--warn); font-size:12px; }
+      .message { min-height:20px; margin:10px 0 0; color:var(--muted); font-size:13px; }
+      .message[data-kind="error"] { color:var(--bad); }
+      .message[data-kind="ok"] { color:var(--good); }
+      form.edit { display:grid; gap:12px; margin-top:14px; padding:14px; border:1px dashed rgba(56,189,248,.45); border-radius:12px; background:rgba(56,189,248,.07); }
+      form.edit label { display:grid; gap:5px; color:var(--muted); font-size:12px; }
+      form.edit input, form.edit textarea, form.edit select { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; }
+      form.edit textarea { min-height:84px; resize:vertical; }
+      form.edit .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+      .cat { color:#7dd3fc; border-color:rgba(56,189,248,.32); background:rgba(56,189,248,.08); }
+      .hidden { display:none !important; }
+      @media (max-width:600px) { form.edit .row { grid-template-columns:1fr; } }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="nav" aria-label="主导航">
+        <a class="link" href="/hall">发单广场</a>
+        <a class="link active" href="/my-orders">我的发单</a>
+        <a class="link" href="/forum">论坛</a>
+        <a class="link" href="/messages">私信</a>
+        <span class="user" id="who"></span>
+      </nav>
+
+      <h1>我的发单</h1>
+      <p class="lede">这里只显示你自己的订单，别人看不到这一页。待接单的可以改内容，接单后只能取消。</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" id="tab-mine" aria-selected="true" type="button">我发布的</button>
+        <button class="tab" role="tab" id="tab-taken" aria-selected="false" type="button">我接的单</button>
+        <a class="button" href="/orders/new">+ 发布新订单</a>
+      </div>
+
+      <section class="panel" aria-labelledby="panel-title">
+        <div class="panel-head">
+          <h2 id="panel-title">我发布的订单</h2>
+          <div class="tabs" id="filters" style="margin:0"></div>
+        </div>
+        <div id="list" class="list" aria-live="polite"></div>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        const STATUS_TEXT = {
+          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+        };
+        const FILTERS = [
+          ["ALL", "全部"], ["OPEN", "待接单"], ["CLAIMED", "已接单"],
+          ["IN_PROGRESS", "进行中"], ["COMPLETED", "已完成"], ["CANCELLED", "已取消"],
+        ];
+
+        const $ = (id) => document.getElementById(id);
+        let tab = "mine";
+        let filter = "ALL";
+        let mineOrders = [];
+        let takenOrders = [];
+        let editingId = null;
+        let busy = false;
+        let reputation = {};
+        // 分类字典从服务端取，编辑表单的下拉和卡片上的分类标签共用。
+        let categories = [];
+
+        async function loadCategories() {
+          try {
+            const { response, payload } = await api("/api/orders/categories");
+            if (response.ok && payload.ok) categories = payload.categories || [];
+          } catch {
+            categories = [];
+          }
+        }
+
+        function categoryOptions(selected) {
+          return categories.map((item) =>
+            '<option value="' + escapeHtml(item.id) + '"' + (item.id === selected ? " selected" : "") + ">"
+            + escapeHtml(item.label) + "</option>"
+          ).join("");
+        }
+
+        // 一次批量取涉及到的所有人信用（我发的单看接单人，我接的单看发单方）。
+        async function loadReputation(orders) {
+          reputation = {};
+          const ids = Array.from(new Set(
+            orders.flatMap((order) => [order.buyerId, order.providerId]).filter(Boolean)
+          ));
+          if (!ids.length) return;
+          try {
+            const response = await fetch("/api/users/reputation?ids=" + encodeURIComponent(ids.join(",")), {
+              headers: { accept: "application/json" },
+              cache: "no-store",
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.ok && payload.ok) reputation = payload.reputations || {};
+          } catch {
+            /* 信用拿不到不影响订单列表 */
+          }
+        }
+
+        function creditBadge(userId) {
+          const rep = userId ? reputation[userId] : null;
+          if (!rep) return "";
+          if (!rep.count) return '<span class="credit">暂无评价</span>';
+          return '<span class="credit" data-level="' + escapeHtml(rep.level) + '">'
+            + Number(rep.average).toFixed(1) + " ★ · " + rep.count + " 条</span>";
+        }
+
+        function escapeHtml(value) {
+          return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+        }
+        function price(cents) { return "¥" + (Number(cents || 0) / 100).toFixed(2); }
+        function dateText(value) { return value ? new Date(value).toLocaleString("zh-CN") : "—"; }
+        function timeText(value) { return value ? new Date(value).toLocaleString("zh-CN") : "时间灵活"; }
+        function toLocalInput(iso) {
+          if (!iso) return "";
+          const date = new Date(iso);
+          if (Number.isNaN(date.getTime())) return "";
+          const pad = (n) => String(n).padStart(2, "0");
+          return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+            + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+        }
+        function setMessage(text, kind) {
+          $("message").textContent = text || "";
+          $("message").dataset.kind = kind || "";
+        }
+
+        async function api(url, options) {
+          const response = await fetch(url, Object.assign({ headers: { accept: "application/json" }, cache: "no-store" }, options || {}));
+          const payload = await response.json().catch(() => ({}));
+          return { response, payload };
+        }
+
+        async function loadMe() {
+          try {
+            const { response, payload } = await api("/api/auth/me");
+            if (response.ok && payload.user) {
+              $("who").innerHTML = "<strong>" + escapeHtml(payload.user.name) + "</strong>";
+            } else {
+              window.location.href = "/login?next=/my-orders";
+            }
+          } catch {
+            setMessage("网络错误，无法确认登录状态", "error");
+          }
+        }
+
+        async function load(both) {
+          if (busy) return;
+          busy = true;
+          try {
+            if (tab === "mine" || both) {
+              const { response, payload } = await api("/api/orders?scope=mine");
+              if (response.status === 401) { window.location.href = "/login?next=/my-orders"; return; }
+              if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return; }
+              mineOrders = payload.orders || [];
+            }
+            if (tab === "taken" || both) {
+              const { response, payload } = await api("/api/orders?scope=taken");
+              if (response.status === 401) { window.location.href = "/login?next=/my-orders"; return; }
+              if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return; }
+              takenOrders = payload.orders || [];
+            }
+            render();
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            busy = false;
+          }
+        }
+
+        function renderFilters() {
+          const container = $("filters");
+          if (tab === "taken") { container.innerHTML = ""; container.classList.add("hidden"); return; }
+          container.classList.remove("hidden");
+          container.innerHTML = FILTERS.map(([value, label]) =>
+            '<button class="tab" type="button" data-filter="' + value + '" aria-selected="' + (filter === value) + '">' + label + "</button>"
+          ).join("");
+          for (const button of container.querySelectorAll("[data-filter]")) {
+            button.addEventListener("click", () => { filter = button.dataset.filter; render(); });
+          }
+        }
+
+        function editForm(order) {
+          return '<form class="edit" data-edit="' + escapeHtml(order.id) + '">'
+            + '<label>标题<input name="title" maxlength="80" value="' + escapeHtml(order.title) + '" required /></label>'
+            + '<label>描述<textarea name="description" maxlength="1000" required>' + escapeHtml(order.description) + '</textarea></label>'
+            + '<div class="row">'
+            + '<label>分类<select name="category">' + categoryOptions(order.category) + '</select></label>'
+            + '<label>地点<input name="location" maxlength="120" value="' + escapeHtml(order.location) + '" required /></label>'
+            + '</div>'
+            + '<div class="row">'
+            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
+            + '<label>期望时间<input name="scheduledAt" type="datetime-local" value="' + escapeHtml(toLocalInput(order.scheduledAt)) + '" /></label>'
+            + '</div>'
+            + '<div class="actions"><button class="button primary" type="submit">保存修改</button>'
+            + '<button class="button" type="button" data-cancel-edit="1">放弃</button></div>'
+            + '</form>';
+        }
+
+        function mineCard(order) {
+          const status = order.status;
+          // editable / lockReason 由服务端给出，前端不再自己推状态：
+          // 只要订单被接单（或已完成/已取消），服务端 editable=false。
+          const canEdit = order.editable === true;
+          const actions = [];
+          actions.push('<a class="button" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>');
+          if (canEdit) actions.push('<button class="button" type="button" data-edit-btn="' + escapeHtml(order.id) + '">编辑</button>');
+          if (status === "OPEN" || status === "CLAIMED") actions.push('<button class="button danger" type="button" data-cancel="' + escapeHtml(order.id) + '">取消订单</button>');
+          if (status === "OPEN" || status === "CANCELLED") actions.push('<button class="button danger" type="button" data-delete="' + escapeHtml(order.id) + '">删除</button>');
+          if (order.threadId) actions.push('<a class="button" href="/forum/thread/' + encodeURIComponent(order.threadId) + '">讨论帖</a>');
+
+          return '<article class="card">'
+            + '<div class="card-top"><div><h3>' + escapeHtml(order.title) + '</h3>'
+            + '<p class="desc">' + escapeHtml(order.description) + '</p></div>'
+            + '<div style="display:grid;gap:6px;justify-items:end"><span class="price">' + price(order.priceCents) + '</span>'
+            + '<span class="badge" data-status="' + escapeHtml(status) + '">' + escapeHtml(STATUS_TEXT[status] || status) + '</span></div></div>'
+            + '<div class="meta">'
+            + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + '</span>'
+            + '<span class="tag">地点：' + escapeHtml(order.location) + '</span>'
+            + '<span class="tag">时间：' + escapeHtml(timeText(order.scheduledAt)) + '</span>'
+            + '<span class="tag">接单人：' + escapeHtml(order.providerName || "待接单") + '</span>'
+            + creditBadge(order.providerId)
+            + '<span class="tag">发布于 ' + escapeHtml(dateText(order.createdAt)) + '</span>'
+            + '</div>'
+            + (canEdit ? "" : '<p class="lock">🔒 ' + escapeHtml(order.lockReason || "当前状态不可修改") + '</p>')
+            + (editingId === order.id && canEdit ? editForm(order) : "")
+            + '<div class="actions">' + actions.join("") + "</div>"
+            + "</article>";
+        }
+
+        function takenCard(order) {
+          const actions = ['<a class="button" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>'];
+          if (order.status === "CLAIMED") {
+            actions.push('<button class="button primary" type="button" data-start="' + escapeHtml(order.id) + '">开始服务</button>');
+          }
+          return '<article class="card">'
+            + '<div class="card-top"><div><h3>' + escapeHtml(order.title) + '</h3>'
+            + '<p class="desc">' + escapeHtml(order.description) + '</p></div>'
+            + '<div style="display:grid;gap:6px;justify-items:end"><span class="price">' + price(order.priceCents) + '</span>'
+            + '<span class="badge" data-status="' + escapeHtml(order.status) + '">' + escapeHtml(STATUS_TEXT[order.status] || order.status) + '</span></div></div>'
+            + '<div class="meta">'
+            + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + '</span>'
+            + '<span class="tag">地点：' + escapeHtml(order.location) + '</span>'
+            + '<span class="tag">时间：' + escapeHtml(timeText(order.scheduledAt)) + '</span>'
+            + '<span class="tag">发单：' + escapeHtml(order.buyerName || "—") + '</span>'
+            + creditBadge(order.buyerId)
+            + '</div>'
+            + '<div class="actions">' + actions.join("") + "</div>"
+            + "</article>";
+        }
+
+        async function render() {
+          $("panel-title").textContent = tab === "mine" ? "我发布的订单" : "我接的单";
+          renderFilters();
+
+          const source = tab === "mine" ? mineOrders : takenOrders;
+          const list = tab === "mine" && filter !== "ALL" ? source.filter((order) => order.status === filter) : source;
+
+          if (!list.length) {
+            $("list").innerHTML = '<div class="state">'
+              + (tab === "mine"
+                ? (source.length ? "这个状态下没有订单。" : "你还没有发布过订单，去「发布订单」发一个吧。")
+                : "你还没有接过单，去「抢单大厅」看看。")
+              + "</div>";
+          } else {
+            await loadReputation(list);
+            $("list").innerHTML = list.map(tab === "mine" ? mineCard : takenCard).join("");
+          }
+          bindListEvents();
+        }
+
+        function bindListEvents() {
+          for (const button of $("list").querySelectorAll("[data-edit-btn]")) {
+            button.addEventListener("click", () => { editingId = button.dataset.editBtn; render(); });
+          }
+          for (const button of $("list").querySelectorAll("[data-cancel-edit]")) {
+            button.addEventListener("click", () => { editingId = null; render(); });
+          }
+          for (const form of $("list").querySelectorAll("form[data-edit]")) {
+            form.addEventListener("submit", (event) => {
+              event.preventDefault();
+              saveEdit(form);
+            });
+          }
+          for (const button of $("list").querySelectorAll("[data-cancel]")) {
+            button.addEventListener("click", () => cancelOrder(button.dataset.cancel));
+          }
+          for (const button of $("list").querySelectorAll("[data-delete]")) {
+            button.addEventListener("click", () => removeOrder(button.dataset.delete));
+          }
+          for (const button of $("list").querySelectorAll("[data-start]")) {
+            button.addEventListener("click", () => startOrder(button.dataset.start));
+          }
+        }
+
+        function findMine(orderId) { return mineOrders.find((order) => order.id === orderId); }
+
+        async function saveEdit(form) {
+          const orderId = form.dataset.edit;
+          const data = new FormData(form);
+          const priceYuan = Number(data.get("priceCents"));
+          const payload = {
+            title: String(data.get("title") || "").trim(),
+            description: String(data.get("description") || "").trim(),
+            location: String(data.get("location") || "").trim(),
+            category: String(data.get("category") || ""),
+            priceCents: Math.round(priceYuan * 100),
+          };
+          const scheduled = String(data.get("scheduledAt") || "");
+          if (scheduled) {
+            payload.scheduledAt = new Date(scheduled).toISOString();
+          } else if (findMine(orderId) && findMine(orderId).scheduledAt) {
+            payload.scheduledAt = "";
+          }
+          if (!Number.isInteger(payload.priceCents) || payload.priceCents < 1) {
+            setMessage("预算最少 ¥0.01", "error");
+            return;
+          }
+          setMessage("保存中…");
+          try {
+            const { response, payload: body } = await api("/api/orders/" + encodeURIComponent(orderId), {
+              method: "PATCH",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify(payload),
+            });
+            if (!response.ok || !body.ok) {
+              // 典型情况：编辑过程中被人接走了，服务端返回 409。收起编辑框并刷新，
+              // 卡片上会显示「已被接单，不能再修改」。
+              editingId = null;
+              setMessage(body.error || "保存失败", "error");
+              await load();
+              return;
+            }
+            editingId = null;
+            setMessage("已保存", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        async function cancelOrder(orderId) {
+          if (!window.confirm("取消后订单会标记为已取消，确认继续？")) return;
+          editingId = null;
+          setMessage("处理中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/cancel", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ reason: "发单方取消" }),
+            });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "取消失败", "error"); return; }
+            setMessage("订单已取消", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        async function removeOrder(orderId) {
+          if (!window.confirm("删除后订单不再显示，帖子也会一起隐藏，确认删除？")) return;
+          editingId = null;
+          setMessage("删除中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId), { method: "DELETE" });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "删除失败", "error"); return; }
+            setMessage("订单已删除", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        async function startOrder(orderId) {
+          setMessage("处理中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/start", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: "{}",
+            });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "操作失败", "error"); return; }
+            setMessage("已开始服务", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        $("tab-mine").addEventListener("click", () => {
+          tab = "mine";
+          $("tab-mine").setAttribute("aria-selected", "true");
+          $("tab-taken").setAttribute("aria-selected", "false");
+          editingId = null;
+          setMessage("");
+          load();
+        });
+        $("tab-taken").addEventListener("click", () => {
+          tab = "taken";
+          $("tab-taken").setAttribute("aria-selected", "true");
+          $("tab-mine").setAttribute("aria-selected", "false");
+          editingId = null;
+          setMessage("");
+          load();
+        });
+
+        loadCategories().then(() => loadMe()).then(() => load(true));
+      })();
+    </script>
+  </body>
+</html>

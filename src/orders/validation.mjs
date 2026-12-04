@@ -1,7 +1,8 @@
 // src/orders/validation.mjs —— 打车式订单入参校验。
-// 金额用整数分；标题 4–80、描述 10–1000、地点 2–120、预算 1–800 分。
+// 金额用整数分；标题 4–80、描述 10–1000、地点 2–120、预算 ≥ 1 分（不设上限）。
 
 import { HttpError } from '../auth/http.mjs';
+import { isCategoryId } from './categories.mjs';
 
 export const TITLE_MIN = 4;
 export const TITLE_MAX = 80;
@@ -10,7 +11,6 @@ export const DESCRIPTION_MAX = 1000;
 export const LOCATION_MIN = 2;
 export const LOCATION_MAX = 120;
 export const PRICE_MIN_CENTS = 1;
-export const PRICE_MAX_CENTS = 800;
 export const ORDER_ID_PATTERN = /^ord_[A-Za-z0-9_-]{4,60}$/;
 
 function text(value) {
@@ -27,12 +27,22 @@ export function assertOrderId(value) {
   return id;
 }
 
+// 分类是可选项：传空表示「没指定」，由 service 层按标题关键词推断（兼容 v11 之前的接口调用）。
+// 但只要传了非空值，就必须是合法分类，避免脏数据悄悄混进筛选里。
+export function normalizeCategory(value) {
+  const raw = text(value).toUpperCase();
+  if (!raw) return null;
+  if (!isCategoryId(raw)) throw new HttpError(400, '分类不合法');
+  return raw;
+}
+
 export function validateCreateOrder(body) {
   const title = text(body && body.title);
   const description = text(body && body.description);
   const location = text(body && body.location);
   const priceCents = body && body.priceCents;
   const scheduledAt = body && body.scheduledAt;
+  const category = normalizeCategory(body && body.category);
 
   if (charLength(title) < TITLE_MIN || charLength(title) > TITLE_MAX) {
     throw new HttpError(400, `标题需 ${TITLE_MIN}–${TITLE_MAX} 个字符`);
@@ -43,8 +53,14 @@ export function validateCreateOrder(body) {
   if (charLength(location) < LOCATION_MIN || charLength(location) > LOCATION_MAX) {
     throw new HttpError(400, `地点需 ${LOCATION_MIN}–${LOCATION_MAX} 个字符`);
   }
-  if (!Number.isInteger(priceCents) || priceCents < PRICE_MIN_CENTS || priceCents > PRICE_MAX_CENTS) {
-    throw new HttpError(400, `预算需在 ${PRICE_MIN_CENTS}–${PRICE_MAX_CENTS} 分之间`);
+  // 只要求是 ≥1 分的整数金额，不再设单笔上限；
+  // Number.isSafeInteger 只是防止超出 JS 安全整数范围导致金额失真。
+  if (
+    !Number.isInteger(priceCents) ||
+    priceCents < PRICE_MIN_CENTS ||
+    !Number.isSafeInteger(priceCents)
+  ) {
+    throw new HttpError(400, '预算必须是不小于 0.01 元的金额');
   }
 
   let scheduled = null;
@@ -59,6 +75,7 @@ export function validateCreateOrder(body) {
     title,
     description,
     location,
+    category,
     priceCents,
     scheduledAt: scheduled,
   };

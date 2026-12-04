@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>订单详情 · 抢单大厅</title>
+    <title>订单详情 · 发单广场</title>
     <style>
       :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --good:#34d399; --bad:#fb7185; --warn:#fbbf24; --radius:16px; }
       * { box-sizing:border-box; }
@@ -12,29 +12,62 @@
       .shell { max-width:860px; margin:0 auto; padding:28px 20px 56px; }
       h1 { margin:0 0 6px; font-size:30px; }
       .muted { color:var(--muted); font-size:13px; }
-      .nav { display:flex; gap:10px; flex-wrap:wrap; margin:18px 0 22px; }
+      .nav { display:flex; gap:8px; flex-wrap:wrap; margin:18px 0 22px; }
       a { color:var(--accent); text-decoration:none; }
-      .button { display:inline-flex; padding:9px 13px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); text-decoration:none; font-size:13px; cursor:pointer; }
+      .button { display:inline-flex; padding:8px 13px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); text-decoration:none; font-size:13px; cursor:pointer; }
       .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
       .button.danger { border-color:rgba(251,113,133,.45); color:var(--bad); }
       .panel { border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); padding:20px; }
       .meta { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0; color:var(--muted); font-size:12px; }
       .tag { padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); }
-      .status { font-weight:700; color:var(--accent); }
+      .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; }
+      .badge[data-status="OPEN"] { color:var(--accent); background:rgba(56,189,248,.14); }
+      .badge[data-status="CLAIMED"] { color:var(--warn); background:rgba(251,191,36,.14); }
+      .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
+      .badge[data-status="COMPLETED"] { color:var(--good); background:rgba(52,211,153,.14); }
+      .badge[data-status="CANCELLED"] { color:var(--bad); background:rgba(251,113,133,.14); }
       .message { min-height:20px; font-size:13px; color:var(--muted); }
       .message[data-kind="error"] { color:var(--bad); }
       .message[data-kind="ok"] { color:var(--good); }
-      .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:18px; }
+      .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
+      .owner-tip { margin:12px 0 0; padding:10px 12px; border:1px dashed rgba(56,189,248,.35); border-radius:10px; color:var(--muted); font-size:12px; }
+      .owner-tip.lock { border-color:rgba(251,191,36,.45); background:rgba(251,191,36,.07); color:var(--warn); }
+      form.edit { display:grid; gap:12px; margin-top:16px; padding:15px; border:1px dashed rgba(56,189,248,.45); border-radius:12px; background:rgba(56,189,248,.07); }
+      form.edit label { display:grid; gap:5px; color:var(--muted); font-size:12px; }
+      form.edit input, form.edit textarea, form.edit select { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; }
+      .cat { color:#7dd3fc; border-color:rgba(56,189,248,.32); background:rgba(56,189,248,.08); }
+      form.edit textarea { min-height:96px; resize:vertical; }
+      form.edit .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+      @media (max-width:600px) { form.edit .row { grid-template-columns:1fr; } }
+      .credit { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; border:1px solid var(--line); color:var(--muted); background:rgba(8,13,26,.6); }
+      .credit[data-level="EXCELLENT"] { color:#6ee7b7; border-color:rgba(52,211,153,.45); }
+      .credit[data-level="GOOD"] { color:#7dd3fc; border-color:rgba(56,189,248,.45); }
+      .credit[data-level="FAIR"] { color:var(--warn); border-color:rgba(251,191,36,.45); }
+      .credit[data-level="POOR"] { color:var(--bad); border-color:rgba(251,113,133,.45); }
+      .rating-block { margin-top:18px; padding:16px; border:1px solid var(--line); border-radius:12px; background:rgba(8,13,26,.45); }
+      .rating-block h3 { margin:0 0 4px; font-size:14px; }
+      .stars { display:inline-flex; flex-direction:row-reverse; gap:3px; margin:8px 0 4px; }
+      .stars input { position:absolute; opacity:0; width:1px; height:1px; }
+      .stars label { cursor:pointer; font-size:26px; line-height:1; color:#3b4a68; transition:color .12s; }
+      .stars label:hover, .stars label:hover ~ label { color:#fbbf24; }
+      .stars input:checked ~ label { color:#fbbf24; }
+      .rating-block textarea { width:100%; min-height:72px; margin-top:8px; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; font-size:13.5px; resize:vertical; }
+      .rating-block .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px; }
+      .rev-list { display:grid; gap:10px; margin-top:10px; }
+      .rev-item { padding:11px 13px; border:1px solid var(--line); border-radius:10px; background:rgba(17,26,46,.7); font-size:13px; }
+      .rev-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); font-size:11.5px; margin-bottom:4px; }
+      .rev-stars { color:#fbbf24; letter-spacing:1px; font-size:13px; }
+      .rev-body { white-space:pre-wrap; word-break:break-word; }
     </style>
   </head>
   <body>
     <div class="shell">
       <h1>订单详情</h1>
-      <p class="muted">状态会随接单/开始/完成实时变化。</p>
+      <p class="muted">状态会随接单 / 开始 / 完成实时变化。</p>
       <nav class="nav">
-        <a class="button" href="/orders">返回抢单大厅</a>
+        <a class="button" href="/hall">发单广场</a>
+        <a class="button" href="/my-orders">我的发单</a>
         <a class="button" href="/forum">论坛</a>
-        <a class="button" href="/">竞标评审</a>
       </nav>
 
       <section class="panel" id="panel">
@@ -45,95 +78,341 @@
 
     <script>
       (function () {
+        const STATUS_TEXT = {
+          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+        };
         const $ = (id) => document.getElementById(id);
         const orderId = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
         let currentUser = null;
         let order = null;
+        let editing = false;
+        let reviewState = null;
+        let reputation = {};
+        let categories = [];
+
+        async function loadCategories() {
+          try {
+            const { response, payload } = await api("/api/orders/categories");
+            if (response.ok && payload.ok) categories = payload.categories || [];
+          } catch {
+            categories = [];
+          }
+        }
+
+        function categoryOptions(selected) {
+          return categories.map((item) =>
+            '<option value="' + escapeHtml(item.id) + '"' + (item.id === selected ? " selected" : "") + ">"
+            + escapeHtml(item.label) + "</option>"
+          ).join("");
+        }
 
         function escapeHtml(value) {
           return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
         }
         function price(cents) { return "¥" + (Number(cents || 0) / 100).toFixed(2); }
+        function dateText(value) { return value ? new Date(value).toLocaleString("zh-CN") : "—"; }
+        function timeText(value) { return value ? new Date(value).toLocaleString("zh-CN") : "时间灵活"; }
         function setMessage(text, kind) { $("message").textContent = text || ""; $("message").dataset.kind = kind || ""; }
+        function toLocalInput(iso) {
+          if (!iso) return "";
+          const date = new Date(iso);
+          if (Number.isNaN(date.getTime())) return "";
+          const pad = (n) => String(n).padStart(2, "0");
+          return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+            + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+        }
+
+        async function api(url, options) {
+          const response = await fetch(url, Object.assign({ headers: { accept: "application/json" }, cache: "no-store" }, options || {}));
+          const payload = await response.json().catch(() => ({}));
+          return { response, payload };
+        }
 
         async function loadMe() {
           try {
-            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
-            const payload = await response.json().catch(() => ({}));
+            const { response, payload } = await api("/api/auth/me");
             currentUser = response.ok && payload.user ? payload.user : null;
           } catch { currentUser = null; }
         }
 
         async function load() {
           try {
-            const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, { headers: { accept: "application/json" }, cache: "no-store" });
-            const payload = await response.json().catch(() => ({}));
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId));
             if (!response.ok || !payload.ok) {
-              $("panel").innerHTML = `<p class="muted">${escapeHtml(payload.error || "订单不存在")}</p>`;
+              $("panel").innerHTML = '<p class="muted">' + escapeHtml(payload.error || "订单不存在") + "</p>";
               return;
             }
             order = payload.order;
+            reviewState = payload.reviewState || null;
+            await loadReputation();
             render();
           } catch {
             setMessage("网络错误", "error");
           }
         }
 
+        // 一次请求拿双方信用，避免每个标签各发一次。
+        async function loadReputation() {
+          reputation = {};
+          const ids = [order.buyerId, order.providerId].filter(Boolean);
+          if (!ids.length) return;
+          try {
+            const { response, payload } = await api("/api/users/reputation?ids=" + encodeURIComponent(ids.join(",")));
+            if (response.ok && payload.ok) reputation = payload.reputations || {};
+          } catch {
+            /* 信用取不到不影响订单主体展示 */
+          }
+        }
+
+        function creditBadge(userId) {
+          const rep = userId ? reputation[userId] : null;
+          if (!rep) return "";
+          if (!rep.count) return '<span class="credit">暂无评价</span>';
+          return '<span class="credit" data-level="' + escapeHtml(rep.level) + '">'
+            + Number(rep.average).toFixed(1) + " ★ · " + rep.count + " 条</span>";
+        }
+
+        function stars(rating) {
+          const n = Math.min(Math.max(Number(rating) || 0, 0), 5);
+          return "★".repeat(n) + "☆".repeat(5 - n);
+        }
+
+        function reviewItem(review, label) {
+          const roleText = review.role === "buyer" ? "发单方评价" : "接单人评价";
+          return '<div class="rev-item"><div class="rev-head">'
+            + '<span class="rev-stars">' + stars(review.rating) + "</span>"
+            + "<span>" + escapeHtml(label || roleText) + "</span>"
+            + "<span>" + escapeHtml(review.fromName || "") + "</span>"
+            + "<span>" + escapeHtml(dateText(review.createdAt)) + "</span>"
+            + "</div>"
+            + (review.comment
+              ? '<div class="rev-body">' + escapeHtml(review.comment) + "</div>"
+              : '<div class="rev-body muted">（未填写文字评价）</div>')
+            + "</div>";
+        }
+
+        // 评价区只在订单完成后出现：能评就给表单，评过就展示自己的评价 + 对方评价。
+        function reviewSection() {
+          if (order.status !== "COMPLETED" || !order.providerId) return "";
+          const state = reviewState || { reviews: [] };
+          let html = '<div class="rating-block"><h3>订单评价</h3>';
+
+          if (state.canReview) {
+            html += '<p class="muted" style="margin:0;font-size:12px">评价 '
+              + escapeHtml(state.targetName || "对方") + "，提交后不能修改。</p>"
+              + '<form id="review-form">'
+              + '<div class="stars">';
+            for (let i = 5; i >= 1; i -= 1) {
+              html += '<input type="radio" name="rating" id="rv-' + i + '" value="' + i + '"'
+                + (i === 5 ? " checked" : "") + " />"
+                + '<label for="rv-' + i + '" title="' + i + ' 星">★</label>';
+            }
+            html += "</div>"
+              + '<textarea name="comment" maxlength="200" placeholder="说说这次合作怎么样（选填，最多 200 字）"></textarea>'
+              + '<div class="row"><button class="button primary" type="submit">提交评价</button>'
+              + '<span class="muted" style="font-size:11.5px">1 分最差，5 分最好</span></div>'
+              + "</form>";
+          } else if (state.myReview) {
+            html += '<p class="muted" style="margin:0 0 8px;font-size:12px">你已经评价过这笔订单。</p>'
+              + reviewItem(state.myReview, "我的评价");
+          }
+
+          const others = (state.reviews || []).filter((item) => !state.myReview || item.id !== state.myReview.id);
+          if (others.length) {
+            html += '<div class="rev-list">' + others.map((item) => reviewItem(item)).join("") + "</div>";
+          } else if (!state.canReview && !state.myReview) {
+            html += '<p class="muted" style="margin:8px 0 0;font-size:12px">还没有评价。</p>';
+          }
+          return html + "</div>";
+        }
+
         function actionButton(label, action, extraClass) {
-          return `<button class="button ${extraClass || ""}" data-action="${action}" type="button">${label}</button>`;
+          return '<button class="button ' + (extraClass || "") + '" data-action="' + action + '" type="button">' + label + "</button>";
+        }
+
+        function editForm() {
+          return '<form class="edit" id="edit-form">'
+            + '<label>标题<input name="title" maxlength="80" value="' + escapeHtml(order.title) + '" required /></label>'
+            + '<label>描述<textarea name="description" maxlength="1000" required>' + escapeHtml(order.description) + '</textarea></label>'
+            + '<div class="row">'
+            + '<label>分类<select name="category">' + categoryOptions(order.category) + '</select></label>'
+            + '<label>地点<input name="location" maxlength="120" value="' + escapeHtml(order.location) + '" required /></label>'
+            + '</div>'
+            + '<div class="row">'
+            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
+            + '<label>期望时间<input name="scheduledAt" type="datetime-local" value="' + escapeHtml(toLocalInput(order.scheduledAt)) + '" /></label>'
+            + '</div>'
+            + '<div class="actions" style="margin-top:4px"><button class="button primary" type="submit">保存修改</button>'
+            + '<button class="button" id="edit-cancel" type="button">放弃</button></div>'
+            + "</form>";
         }
 
         function render() {
           const mine = currentUser && order.buyerId === currentUser.id;
           const provider = currentUser && order.providerId === currentUser.id;
+          // 只有发单方本人 + 服务端判定 editable（未被人接走）时才允许改。
+          const canEdit = mine && order.editable === true;
           const actions = [];
+
           if (order.status === "OPEN" && !mine) actions.push(actionButton("接单", "claim", "primary"));
           if (order.status === "CLAIMED" && provider) actions.push(actionButton("开始服务", "start", "primary"));
           if (order.status === "IN_PROGRESS" && mine) actions.push(actionButton("确认完成", "complete", "primary"));
           if ((order.status === "OPEN" || order.status === "CLAIMED") && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
+          if (canEdit) actions.push(actionButton(editing ? "收起编辑" : "编辑订单", "toggle-edit"));
+          if ((order.status === "OPEN" || order.status === "CANCELLED") && mine) actions.push(actionButton("删除订单", "delete", "danger"));
 
-          $("panel").innerHTML = `
-            <h2 style="margin:0 0 6px">${escapeHtml(order.title)}</h2>
-            <p class="muted" style="white-space:pre-wrap">${escapeHtml(order.description)}</p>
-            <div class="meta">
-              <span class="tag">${price(order.priceCents)}</span>
-              <span class="tag">${escapeHtml(order.location)}</span>
-              <span class="tag">${order.scheduledAt ? escapeHtml(new Date(order.scheduledAt).toLocaleString("zh-CN")) : "时间灵活"}</span>
-              <span class="tag status">${escapeHtml(order.status)}</span>
-            </div>
-            <div class="meta">
-              <span class="tag">发单：${escapeHtml(order.buyerName || "—")}</span>
-              <span class="tag">服务商：${escapeHtml(order.providerName || "待接单")}</span>
-              <span class="tag">创建：${escapeHtml(new Date(order.createdAt).toLocaleString("zh-CN"))}</span>
-            </div>
-            ${order.threadId ? `<p><a class="button" href="/forum/thread/${encodeURIComponent(order.threadId)}">去订单讨论帖</a></p>` : ""}
-            <div class="actions">${actions.join("")}</div>
-          `;
-          for (const button of document.querySelectorAll("[data-action]")) {
+          // 私信入口：自己的单找接单人，别人的单找发单方。
+          const chatPeer = mine ? order.providerId : order.buyerId;
+          if (currentUser && chatPeer && chatPeer !== currentUser.id) {
+            actions.push('<a class="button" href="/messages?with=' + encodeURIComponent(chatPeer) + '">'
+              + (mine ? "私信接单人" : "私信发单方") + "</a>");
+          }
+
+          $("panel").innerHTML = '<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap">'
+            + '<div><h2 style="margin:0 0 6px">' + escapeHtml(order.title) + "</h2>"
+            + '<p class="muted" style="white-space:pre-wrap;margin:0">' + escapeHtml(order.description) + "</p></div>"
+            + '<span class="badge" data-status="' + escapeHtml(order.status) + '">' + escapeHtml(STATUS_TEXT[order.status] || order.status) + "</span></div>"
+            + '<div class="meta">'
+            + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + "</span>"
+            + '<span class="tag">价格 ' + price(order.priceCents) + "</span>"
+            + '<span class="tag">地点 ' + escapeHtml(order.location) + "</span>"
+            + '<span class="tag">时间 ' + escapeHtml(timeText(order.scheduledAt)) + "</span>"
+            + "</div>"
+            + '<div class="meta">'
+            + '<span class="tag">发单：' + escapeHtml(order.buyerName || "—") + "</span>" + creditBadge(order.buyerId)
+            + '<span class="tag">接单：' + escapeHtml(order.providerName || "待接单") + "</span>" + creditBadge(order.providerId)
+            + '<span class="tag">发布于 ' + escapeHtml(dateText(order.createdAt)) + "</span>"
+            + (order.updatedAt ? '<span class="tag">更新于 ' + escapeHtml(dateText(order.updatedAt)) + "</span>" : "")
+            + "</div>"
+            + (order.threadId ? '<p style="margin:14px 0 0"><a class="button" href="/forum/thread/' + encodeURIComponent(order.threadId) + '">去订单讨论帖</a></p>' : "")
+            + (mine
+              ? (canEdit
+                ? '<p class="owner-tip">这是你发布的订单：只有你能编辑或删除它，其他人只能查看和接单。</p>'
+                : '<p class="owner-tip lock">🔒 ' + escapeHtml(order.lockReason || "当前状态不可修改") + '：接单后订单内容已锁定，如需变更请先与接单人沟通，或取消订单后重发。</p>')
+              : "")
+            + '<div class="actions">' + actions.join("") + "</div>"
+            + (editing && canEdit ? editForm() : "")
+            + reviewSection();
+
+          for (const button of $("panel").querySelectorAll("[data-action]")) {
             button.addEventListener("click", () => act(button.dataset.action));
+          }
+          const form = $("edit-form");
+          if (form) {
+            form.addEventListener("submit", saveEdit);
+            $("edit-cancel").addEventListener("click", () => { editing = false; render(); });
+          }
+          const reviewForm = $("review-form");
+          if (reviewForm) reviewForm.addEventListener("submit", saveReview);
+        }
+
+        async function saveReview(event) {
+          event.preventDefault();
+          const data = new FormData(event.target);
+          const rating = Number(data.get("rating"));
+          const comment = String(data.get("comment") || "").trim();
+          if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+            setMessage("请选择 1–5 星", "error");
+            return;
+          }
+          const submit = event.target.querySelector('button[type="submit"]');
+          if (submit) submit.disabled = true;
+          setMessage("提交评价中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/review", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ rating, comment }),
+            });
+            if (response.status === 401) {
+              window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+              return;
+            }
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "提交失败", "error");
+              if (submit) submit.disabled = false;
+              return;
+            }
+            setMessage("评价已提交", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+            if (submit) submit.disabled = false;
+          }
+        }
+
+        async function saveEdit(event) {
+          event.preventDefault();
+          const data = new FormData(event.target);
+          const payload = {
+            title: String(data.get("title") || "").trim(),
+            description: String(data.get("description") || "").trim(),
+            location: String(data.get("location") || "").trim(),
+            category: String(data.get("category") || ""),
+            priceCents: Math.round(Number(data.get("priceCents")) * 100),
+          };
+          const scheduled = String(data.get("scheduledAt") || "");
+          if (scheduled) payload.scheduledAt = new Date(scheduled).toISOString();
+          else if (order.scheduledAt) payload.scheduledAt = "";
+
+          if (!Number.isInteger(payload.priceCents) || payload.priceCents < 1) {
+            setMessage("预算最少 ¥0.01", "error");
+            return;
+          }
+          setMessage("保存中…");
+          try {
+            const { response, payload: body } = await api("/api/orders/" + encodeURIComponent(orderId), {
+              method: "PATCH",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify(payload),
+            });
+            if (!response.ok || !body.ok) {
+              // 被接单后保存会 409：收起表单、拉最新状态，页面上直接显示锁定提示。
+              editing = false;
+              await load();
+              setMessage(body.error || "保存失败", "error");
+              return;
+            }
+            order = body.order;
+            editing = false;
+            setMessage("已保存", "ok");
+            render();
+          } catch {
+            setMessage("网络错误", "error");
           }
         }
 
         async function act(action) {
+          if (action === "toggle-edit") { editing = !editing; render(); return; }
           if (!currentUser) {
-            window.location.href = `/login?next=/orders/${encodeURIComponent(orderId)}`;
+            window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
             return;
           }
-          const body = action === "cancel" ? JSON.stringify({ reason: "发单方取消" }) : "{}";
+          if (action === "cancel" && !window.confirm("确认取消这个订单？")) return;
+          if (action === "delete" && !window.confirm("删除后订单不再显示，帖子也会一起隐藏，确认删除？")) return;
+
+          const url = action === "delete"
+            ? "/api/orders/" + encodeURIComponent(orderId)
+            : "/api/orders/" + encodeURIComponent(orderId) + "/" + action;
+          const options = action === "delete"
+            ? { method: "DELETE" }
+            : {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: action === "cancel" ? JSON.stringify({ reason: "发单方取消" }) : "{}",
+              };
+
           setMessage("处理中…");
           try {
-            const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/${action}`, {
-              method: "POST",
-              headers: { "content-type": "application/json", accept: "application/json" },
-              body,
-            });
-            const payload = await response.json().catch(() => ({}));
+            const { response, payload } = await api(url, options);
             if (response.status === 401) {
-              window.location.href = `/login?next=/orders/${encodeURIComponent(orderId)}`;
+              window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
               return;
             }
-            if (!response.ok || !payload.ok) {
-              setMessage(payload.error || "操作失败", "error");
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "操作失败", "error"); return; }
+            if (action === "delete") {
+              setMessage("订单已删除，正在返回…", "ok");
+              window.location.href = "/my-orders";
               return;
             }
             order = payload.order;
@@ -144,7 +423,7 @@
           }
         }
 
-        loadMe().then(load);
+        loadCategories().then(() => loadMe()).then(load);
       })();
     </script>
   </body>

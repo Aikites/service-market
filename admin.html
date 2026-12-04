@@ -4,12 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>管理台 · 竞标大厅</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>管理台 · 运营后台</title>
     <style>
       :root {
         --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d;
         --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8;
-        --good: #34d399; --bad: #fb7185; --radius: 16px;
+        --good: #34d399; --bad: #fb7185; --warn: #fbbf24; --radius: 16px;
       }
       * { box-sizing: border-box; }
       body {
@@ -20,76 +21,217 @@
           var(--bg);
         font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
       }
-      .shell { max-width: 920px; margin: 0 auto; padding: 28px 20px 56px; }
-      header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 20px; }
+      .shell { max-width: 1080px; margin: 0 auto; padding: 26px 18px 56px; }
+      header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; padding-bottom: 18px; }
       .eyebrow { margin: 0 0 6px; color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
-      h1 { margin: 0; font-size: clamp(24px, 3.4vw, 34px); line-height: 1.15; }
+      h1 { margin: 0; font-size: clamp(24px, 3.4vw, 32px); line-height: 1.15; }
       .lede { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+      .toplinks { display: flex; flex-wrap: wrap; gap: 8px; }
       a { color: var(--accent); text-decoration: none; }
+      .toplinks a { padding: 7px 13px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); font-size: 13px; }
+      .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 18px; }
+      .tabs button { padding: 8px 15px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .tabs button.active { border-color: var(--accent); color: var(--accent); }
       .panel { margin-bottom: 16px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: linear-gradient(180deg, rgba(17, 26, 46, 0.96), rgba(11, 18, 33, 0.96)); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35); }
       .panel h2 { margin: 0 0 12px; font-size: 16px; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 0; }
+      .panel h3 { margin: 18px 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 0; }
       .item { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
       .item dt { margin: 0 0 4px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
       .item dd { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
       .tag { display: inline-block; padding: 2px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.12); color: var(--accent); font-size: 12px; font-weight: 700; }
-      .tag[data-role="ADMIN"] { background: rgba(52, 211, 153, 0.12); color: var(--good); }
+      .tag[data-role="ADMIN"] { background: rgba(52, 211, 153, 0.14); color: var(--good); }
       .tag[data-role="USER"] { background: rgba(147, 164, 195, 0.14); color: var(--muted); }
-      .message { min-height: 20px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+      .tag[data-status="OPEN"] { background: rgba(56, 189, 248, 0.14); color: var(--accent); }
+      .tag[data-status="CLAIMED"] { background: rgba(251, 191, 36, 0.14); color: var(--warn); }
+      .tag[data-status="IN_PROGRESS"] { background: rgba(251, 191, 36, 0.2); color: var(--warn); }
+      .tag[data-status="COMPLETED"] { background: rgba(52, 211, 153, 0.14); color: var(--good); }
+      .tag[data-status="CANCELLED"] { background: rgba(251, 113, 133, 0.14); color: var(--bad); }
+      .tag[data-status="DELETED"] { background: rgba(251, 113, 133, 0.14); color: var(--bad); }
+      .message { min-height: 18px; margin: 10px 0 0; color: var(--muted); font-size: 12px; }
       .message[data-kind="error"] { color: var(--bad); }
-      button {
-        padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
-        background: var(--soft); color: var(--text); font: inherit;
-      }
+      .message[data-kind="ok"] { color: var(--good); }
+      button { padding: 9px 14px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: var(--soft); color: var(--text); font: inherit; }
       button:hover { border-color: rgba(56, 189, 248, 0.5); }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      button.mini { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+      button.danger { border-color: rgba(251, 113, 133, 0.5); color: var(--bad); }
       .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
       .muted { color: var(--muted); font-size: 12px; }
+      .hidden { display: none !important; }
+      .table-wrap { overflow-x: auto; margin-top: 4px; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 620px; }
+      th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+      th { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
+      td { overflow-wrap: anywhere; }
+      tr:last-child td { border-bottom: 0; }
+      td.num { text-align: right; font-variant-numeric: tabular-nums; }
+      .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+      .filters input, .filters select {
+        padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px;
+        background: var(--soft); color: var(--text); font: inherit; font-size: 13px;
+      }
+      .empty-row { color: var(--muted); font-size: 13px; padding: 14px 2px; }
+      @media (max-width: 640px) {
+        .shell { padding: 18px 12px 40px; }
+        .panel { padding: 15px; }
+      }
     </style>
   </head>
   <body>
     <div class="shell">
       <header>
         <div>
-          <p class="eyebrow">T-002 · ADMIN</p>
+          <p class="eyebrow">ADMIN</p>
           <h1>运营管理台</h1>
-          <p class="lede">只读视图：当前账号、会话到期时间与竞标大厅状态。写操作留给后续任务卡。</p>
+          <p class="lede">账号、用户、帖子、订单的总入口。</p>
         </div>
-        <a href="/">← 竞标大厅</a>
+        <div class="toplinks">
+          <a href="/">论坛</a>
+          <a href="/hall">发单广场</a>
+          <a href="/my-orders">我的发单</a>
+          <a href="/messages">私信</a>
+          <button class="mini" id="logout" type="button">退出登录</button>
+        </div>
       </header>
 
-      <section class="panel" id="account-panel">
-        <h2>当前账号</h2>
-        <dl class="grid">
-          <div class="item"><dt>称呼</dt><dd id="user-name">读取中…</dd></div>
-          <div class="item"><dt>邮箱</dt><dd id="user-email">—</dd></div>
-          <div class="item"><dt>角色</dt><dd><span class="tag" id="user-role">—</span></dd></div>
-          <div class="item"><dt>会话到期</dt><dd id="session-expires">—</dd></div>
-        </dl>
-        <p class="message" id="account-message" role="status" aria-live="polite"></p>
-      </section>
+      <nav class="tabs" id="tabs">
+        <button type="button" data-tab="overview" class="active">概览</button>
+        <button type="button" data-tab="users">用户</button>
+        <button type="button" data-tab="threads">帖子</button>
+        <button type="button" data-tab="orders">订单</button>
+      </nav>
 
-      <section class="panel">
-        <h2>竞标大厅概览</h2>
-        <dl class="grid">
-          <div class="item"><dt>投标数</dt><dd id="stat-bids">—</dd></div>
-          <div class="item"><dt>合格 / 废标</dt><dd id="stat-qualified">—</dd></div>
-          <div class="item"><dt>预算上限</dt><dd id="stat-budget">—</dd></div>
-          <div class="item"><dt>当前中标</dt><dd id="stat-winner">—</dd></div>
-        </dl>
-        <p class="message" id="stats-message" role="status" aria-live="polite"></p>
-        <div class="actions">
-          <button id="refresh" type="button">刷新评审</button>
-          <span class="muted">数据来自 /api/bids、/api/budget、/api/bid-result（只读）</span>
-        </div>
-      </section>
+      <!-- 概览 -->
+      <div data-panel="overview">
+        <section class="panel">
+          <h2>当前账号</h2>
+          <dl class="grid">
+            <div class="item"><dt>称呼</dt><dd id="user-name">读取中…</dd></div>
+            <div class="item"><dt>邮箱</dt><dd id="user-email">—</dd></div>
+            <div class="item"><dt>角色</dt><dd><span class="tag" id="user-role">—</span></dd></div>
+            <div class="item"><dt>会话到期</dt><dd id="session-expires">—</dd></div>
+          </dl>
+          <p class="message" id="account-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="panel">
+          <h2>站点总览</h2>
+          <h3>用户</h3>
+          <dl class="grid">
+            <div class="item"><dt>用户总数</dt><dd id="ov-users">—</dd></div>
+            <div class="item"><dt>管理员</dt><dd id="ov-admins">—</dd></div>
+            <div class="item"><dt>活跃会话</dt><dd id="ov-sessions">—</dd></div>
+          </dl>
+          <h3>论坛</h3>
+          <dl class="grid">
+            <div class="item"><dt>板块</dt><dd id="ov-boards">—</dd></div>
+            <div class="item"><dt>帖子</dt><dd id="ov-threads">—</dd></div>
+            <div class="item"><dt>回复</dt><dd id="ov-replies">—</dd></div>
+            <div class="item"><dt>点赞</dt><dd id="ov-likes">—</dd></div>
+            <div class="item"><dt>已删帖</dt><dd id="ov-deleted">—</dd></div>
+          </dl>
+          <h3>抢单</h3>
+          <dl class="grid">
+            <div class="item"><dt>订单总数</dt><dd id="ov-orders">—</dd></div>
+            <div class="item"><dt>待接单</dt><dd id="ov-open">—</dd></div>
+            <div class="item"><dt>进行中</dt><dd id="ov-progress">—</dd></div>
+            <div class="item"><dt>已完成</dt><dd id="ov-done">—</dd></div>
+            <div class="item"><dt>已取消</dt><dd id="ov-cancel">—</dd></div>
+            <div class="item"><dt>已删除</dt><dd id="ov-order-deleted">—</dd></div>
+          </dl>
+          <p class="message" id="overview-message" role="status" aria-live="polite"></p>
+          <div class="actions">
+            <button id="refresh" type="button">刷新概览</button>
+            <span class="muted">数据来自 /api/admin/overview（只读）</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- 用户 -->
+      <div data-panel="users" class="hidden">
+        <section class="panel">
+          <h2>用户管理</h2>
+          <div class="filters">
+            <input id="user-search" type="search" placeholder="按邮箱或称呼筛选" autocomplete="off" />
+            <button class="mini" id="user-reload" type="button">刷新</button>
+            <span class="muted" id="user-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>称呼</th><th>邮箱</th><th>角色</th><th>帖子</th><th>发单</th><th>注册时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="user-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="users-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 帖子 -->
+      <div data-panel="threads" class="hidden">
+        <section class="panel">
+          <h2>帖子管理</h2>
+          <div class="filters">
+            <input id="thread-search" type="search" placeholder="搜索标题或正文" autocomplete="off" />
+            <label class="muted"><input id="thread-deleted" type="checkbox" /> 含已删除</label>
+            <button class="mini" id="thread-reload" type="button">刷新</button>
+            <span class="muted" id="thread-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>标题</th><th>板块</th><th>作者</th><th>回复</th><th>状态</th><th>发布时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="thread-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="threads-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 订单 -->
+      <div data-panel="orders" class="hidden">
+        <section class="panel">
+          <h2>订单管理</h2>
+          <div class="filters">
+            <select id="order-status">
+              <option value="ALL">全部状态</option>
+              <option value="OPEN">待接单</option>
+              <option value="CLAIMED">已接单</option>
+              <option value="IN_PROGRESS">进行中</option>
+              <option value="COMPLETED">已完成</option>
+              <option value="CANCELLED">已取消</option>
+              <option value="DELETED">已删除</option>
+            </select>
+            <button class="mini" id="order-reload" type="button">刷新</button>
+            <span class="muted" id="order-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>标题</th><th>发单方</th><th>服务商</th><th>价格</th><th>状态</th><th>创建时间</th><th>讨论帖</th></tr>
+              </thead>
+              <tbody id="order-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="orders-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
     </div>
 
     <script>
       (function () {
-        const $ = function (id) { return document.getElementById(id); };
+        const $ = (id) => document.getElementById(id);
+        const STATUS_TEXT = {
+          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中",
+          COMPLETED: "已完成", CANCELLED: "已取消", DELETED: "已删除", PUBLISHED: "正常",
+        };
+        let me = null;
 
         function setMessage(el, text, kind) {
-          el.textContent = text;
+          el.textContent = text || "";
           el.dataset.kind = kind || "";
         }
 
@@ -103,69 +245,343 @@
           return new Date(time).toLocaleString("zh-CN", { hour12: false });
         }
 
-        function formatTime(date) {
-          return date.toLocaleTimeString("zh-CN", { hour12: false });
+        function cell(text, className) {
+          const td = document.createElement("td");
+          if (className) td.className = className;
+          if (text != null) td.textContent = text;
+          return td;
+        }
+
+        function emptyRow(colSpan, text) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = colSpan;
+          td.className = "empty-row";
+          td.textContent = text;
+          tr.appendChild(td);
+          return tr;
+        }
+
+        function tagCell(text, dataKey, value) {
+          const td = document.createElement("td");
+          const span = document.createElement("span");
+          span.className = "tag";
+          span.textContent = text;
+          span.dataset[dataKey] = value || "";
+          td.appendChild(span);
+          return td;
+        }
+
+        // 统一请求：会话过期直接回登录页，其余错误抛给调用方展示。
+        async function api(path, options) {
+          const response = await fetch(path, Object.assign({
+            headers: { accept: "application/json" },
+          }, options || {}));
+          if (response.status === 401) {
+            window.location.replace("/login?next=/admin.html");
+            throw new Error("会话已过期");
+          }
+          const payload = await response.json().catch(() => ({}));
+          if (response.status === 403) throw new Error(payload.error || "需要管理员权限");
+          if (!response.ok || payload.ok === false) throw new Error(payload.error || "请求失败");
+          return payload;
         }
 
         async function loadAccount() {
-          const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
-          if (response.status === 401) {
-            window.location.replace("/login?next=/admin.html");
-            return null;
-          }
-          const payload = await response.json().catch(function () { return {}; });
-          if (!response.ok) {
-            setMessage($("account-message"), payload.error || "读取账号失败", "error");
-            return null;
-          }
-          const user = payload.user || {};
-          $("user-name").textContent = user.name || "—";
-          $("user-email").textContent = user.email || "—";
-          $("user-role").textContent = user.role || "—";
-          $("user-role").dataset.role = user.role || "";
-          $("session-expires").textContent = formatDate(payload.session && payload.session.expiresAt);
-          if (user.role !== "ADMIN") {
-            setMessage($("account-message"), "当前账号不是管理员，服务端会拒绝管理页。", "error");
-          }
-          return user;
-        }
-
-        async function loadStats() {
-          setMessage($("stats-message"), "读取中…", "");
           try {
-            const responses = await Promise.all([
-              fetch("/api/bids"),
-              fetch("/api/budget"),
-              fetch("/api/bid-result"),
-            ]);
-            const bids = await responses[0].json().catch(function () { return {}; });
-            const budget = await responses[1].json().catch(function () { return {}; });
-            const result = await responses[2].json().catch(function () { return {}; });
-
-            $("stat-bids").textContent = Number.isFinite(bids.count) ? String(bids.count) : "—";
-            const counts = result.counts || {};
-            const qualified = Number.isFinite(counts.qualified) ? counts.qualified : "—";
-            const disqualified = Number.isFinite(counts.disqualified) ? counts.disqualified : "—";
-            $("stat-qualified").textContent = qualified + " / " + disqualified;
-            $("stat-budget").textContent =
-              formatCny(budget.task_max_cny) + " · 剩余 " + formatCny(budget.daily_remaining_cny);
-            $("stat-winner").textContent = result.winner
-              ? result.winner.agent_id + " · " + formatCny(result.winner.quote_cny)
-              : "暂无中标";
-            setMessage($("stats-message"), "已刷新：" + formatTime(new Date()), "");
+            const payload = await api("/api/auth/me");
+            const user = payload.user || {};
+            me = user;
+            $("user-name").textContent = user.name || "—";
+            $("user-email").textContent = user.email || "—";
+            $("user-role").textContent = user.role || "—";
+            $("user-role").dataset.role = user.role || "";
+            $("session-expires").textContent = formatDate(payload.session && payload.session.expiresAt);
+            return user;
           } catch (error) {
-            setMessage($("stats-message"), "读取竞标数据失败，请稍后重试。", "error");
+            setMessage($("account-message"), error.message, "error");
+            return null;
           }
         }
 
-        async function bootstrap() {
-          const user = await loadAccount();
-          if (!user || user.role !== "ADMIN") return;
-          await loadStats();
+        async function loadOverview() {
+          setMessage($("overview-message"), "读取中…", "");
+          try {
+            const data = await api("/api/admin/overview");
+            $("ov-users").textContent = data.users.total;
+            $("ov-admins").textContent = data.users.admins;
+            $("ov-sessions").textContent = data.users.activeSessions;
+            $("ov-boards").textContent = data.forum.boards;
+            $("ov-threads").textContent = data.forum.threads;
+            $("ov-replies").textContent = data.forum.replies;
+            $("ov-likes").textContent = data.forum.likes;
+            $("ov-deleted").textContent = data.forum.deletedThreads;
+            const byStatus = data.orders.byStatus || {};
+            $("ov-orders").textContent = data.orders.total;
+            $("ov-open").textContent = byStatus.OPEN || 0;
+            $("ov-progress").textContent = (byStatus.CLAIMED || 0) + (byStatus.IN_PROGRESS || 0);
+            $("ov-done").textContent = byStatus.COMPLETED || 0;
+            $("ov-cancel").textContent = byStatus.CANCELLED || 0;
+            $("ov-order-deleted").textContent = data.orders.deleted || 0;
+            setMessage($("overview-message"), "", "");
+          } catch (error) {
+            setMessage($("overview-message"), error.message, "error");
+          }
         }
 
-        $("refresh").addEventListener("click", loadStats);
-        bootstrap().catch(function () {
+        let allUsers = [];
+
+        function renderUsers(filter) {
+          const keyword = String(filter || "").trim().toLowerCase();
+          const list = keyword
+            ? allUsers.filter((user) =>
+                (user.email || "").toLowerCase().includes(keyword) ||
+                (user.name || "").toLowerCase().includes(keyword))
+            : allUsers;
+
+          const tbody = $("user-rows");
+          tbody.textContent = "";
+          $("user-count").textContent = "共 " + list.length + " 人";
+
+          if (list.length === 0) {
+            tbody.appendChild(emptyRow(7, keyword ? "没有匹配的用户" : "还没有注册用户"));
+            return;
+          }
+
+          for (const user of list) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(user.name || "—"));
+            tr.appendChild(cell(user.email || "—"));
+            tr.appendChild(tagCell(user.role, "role", user.role));
+
+            const threads = cell(String(user.threadCount), "num");
+            const orders = cell(String(user.orderCount), "num");
+            tr.appendChild(threads);
+            tr.appendChild(orders);
+            tr.appendChild(cell(formatDate(user.createdAt)));
+
+            const opCell = document.createElement("td");
+            if (me && user.id === me.id) {
+              opCell.appendChild(document.createTextNode("（本人）"));
+            } else {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "mini";
+              button.textContent = user.role === "ADMIN" ? "降为普通用户" : "设为管理员";
+              button.addEventListener("click", () => changeRole(user, button));
+              opCell.appendChild(button);
+            }
+            tr.appendChild(opCell);
+            tbody.appendChild(tr);
+          }
+        }
+
+        async function changeRole(user, button) {
+          const nextRole = user.role === "ADMIN" ? "USER" : "ADMIN";
+          const label = nextRole === "ADMIN" ? "设为管理员" : "降为普通用户";
+          if (!window.confirm("确定把「" + (user.name || user.email) + "」" + label + "？")) return;
+          button.disabled = true;
+          setMessage($("users-message"), "提交中…", "");
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(user.id), {
+              method: "PATCH",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ role: nextRole }),
+            });
+            setMessage($("users-message"), "已" + label + "：" + (user.name || user.email), "ok");
+            await loadUsers();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("users-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function loadUsers() {
+          setMessage($("users-message"), "读取中…", "");
+          try {
+            const data = await api("/api/admin/users");
+            allUsers = Array.isArray(data.users) ? data.users : [];
+            renderUsers($("user-search").value);
+            setMessage($("users-message"), "", "");
+          } catch (error) {
+            setMessage($("users-message"), error.message, "error");
+          }
+        }
+
+        async function loadThreads() {
+          setMessage($("threads-message"), "读取中…", "");
+          const params = new URLSearchParams();
+          const keyword = $("thread-search").value.trim();
+          if (keyword) params.set("q", keyword);
+          if ($("thread-deleted").checked) params.set("deleted", "1");
+
+          try {
+            const data = await api("/api/admin/threads?" + params.toString());
+            const tbody = $("thread-rows");
+            tbody.textContent = "";
+            $("thread-count").textContent = "共 " + data.total + " 帖";
+
+            if (!data.threads.length) {
+              tbody.appendChild(emptyRow(7, keyword ? "没有匹配的帖子" : "还没有帖子"));
+              return;
+            }
+
+            for (const thread of data.threads) {
+              const tr = document.createElement("tr");
+
+              const titleCell = document.createElement("td");
+              const link = document.createElement("a");
+              link.href = "/forum/thread/" + encodeURIComponent(thread.id);
+              link.textContent = thread.title;
+              link.target = "_blank";
+              link.rel = "noopener";
+              titleCell.appendChild(link);
+              tr.appendChild(titleCell);
+
+              tr.appendChild(cell(thread.boardSlug));
+              tr.appendChild(cell(thread.authorName));
+              tr.appendChild(cell(String(thread.replyCount), "num"));
+              tr.appendChild(tagCell(STATUS_TEXT[thread.status] || thread.status, "status", thread.status));
+              tr.appendChild(cell(formatDate(thread.createdAt)));
+
+              const opCell = document.createElement("td");
+              if (thread.status === "DELETED") {
+                opCell.appendChild(document.createTextNode("已删除"));
+              } else {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "mini danger";
+                button.textContent = "删除";
+                button.addEventListener("click", () => removeThread(thread, button));
+                opCell.appendChild(button);
+              }
+              tr.appendChild(opCell);
+              tbody.appendChild(tr);
+            }
+            setMessage($("threads-message"), "", "");
+          } catch (error) {
+            setMessage($("threads-message"), error.message, "error");
+          }
+        }
+
+        async function removeThread(thread, button) {
+          if (!window.confirm("确定删除帖子「" + thread.title + "」？删除后论坛不再显示（软删除，可人工恢复）。")) return;
+          button.disabled = true;
+          setMessage($("threads-message"), "删除中…", "");
+          try {
+            await api("/api/admin/threads/" + encodeURIComponent(thread.id), { method: "DELETE" });
+            setMessage($("threads-message"), "已删除：" + thread.title, "ok");
+            await loadThreads();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("threads-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function loadOrders() {
+          setMessage($("orders-message"), "读取中…", "");
+          const status = $("order-status").value;
+          try {
+            const data = await api("/api/admin/orders?status=" + encodeURIComponent(status));
+            const tbody = $("order-rows");
+            tbody.textContent = "";
+            $("order-count").textContent = "共 " + data.total + " 单";
+
+            if (!data.orders.length) {
+              tbody.appendChild(emptyRow(7, "这个状态下没有订单"));
+              return;
+            }
+
+            for (const order of data.orders) {
+              const tr = document.createElement("tr");
+
+              const titleCell = document.createElement("td");
+              const link = document.createElement("a");
+              link.href = "/orders/" + encodeURIComponent(order.id);
+              link.textContent = order.title;
+              link.target = "_blank";
+              link.rel = "noopener";
+              titleCell.appendChild(link);
+              tr.appendChild(titleCell);
+
+              tr.appendChild(cell(order.buyerName || "—"));
+              tr.appendChild(cell(order.providerName || "待接单"));
+              tr.appendChild(cell(formatCny(order.priceCents / 100), "num"));
+              tr.appendChild(tagCell(STATUS_TEXT[order.status] || order.status, "status", order.status));
+              tr.appendChild(cell(formatDate(order.createdAt)));
+
+              const threadCell = document.createElement("td");
+              if (order.threadId) {
+                const threadLink = document.createElement("a");
+                threadLink.href = "/forum/thread/" + encodeURIComponent(order.threadId);
+                threadLink.textContent = "查看";
+                threadLink.target = "_blank";
+                threadLink.rel = "noopener";
+                threadCell.appendChild(threadLink);
+              } else {
+                threadCell.textContent = "—";
+              }
+              tr.appendChild(threadCell);
+              tbody.appendChild(tr);
+            }
+            setMessage($("orders-message"), "", "");
+          } catch (error) {
+            setMessage($("orders-message"), error.message, "error");
+          }
+        }
+
+        function switchTab(name) {
+          for (const button of document.querySelectorAll("#tabs button")) {
+            button.classList.toggle("active", button.dataset.tab === name);
+          }
+          for (const panel of document.querySelectorAll("[data-panel]")) {
+            panel.classList.toggle("hidden", panel.dataset.panel !== name);
+          }
+          if (name === "users" && allUsers.length === 0) loadUsers();
+          if (name === "threads") loadThreads();
+          if (name === "orders") loadOrders();
+        }
+
+        $("tabs").addEventListener("click", (event) => {
+          const button = event.target.closest("button[data-tab]");
+          if (button) switchTab(button.dataset.tab);
+        });
+
+        $("refresh").addEventListener("click", () => {
+          loadOverview();
+        });
+
+        $("user-search").addEventListener("input", () => renderUsers($("user-search").value));
+        $("user-reload").addEventListener("click", loadUsers);
+        $("thread-search").addEventListener("input", () => loadThreads());
+        $("thread-deleted").addEventListener("change", loadThreads);
+        $("thread-reload").addEventListener("click", loadThreads);
+        $("order-status").addEventListener("change", loadOrders);
+        $("order-reload").addEventListener("click", loadOrders);
+
+        $("logout").addEventListener("click", async () => {
+          try {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            });
+          } catch { /* 网络失败也当作已登出，回登录页重新判定 */ }
+          window.location.href = "/login";
+        });
+
+        (async function bootstrap() {
+          const user = await loadAccount();
+          if (!user || user.role !== "ADMIN") {
+            setMessage($("account-message"), "当前账号不是管理员，服务端会拒绝管理接口。", "error");
+            return;
+          }
+          await Promise.all([loadOverview(), loadLegacyStats()]);
+        })().catch(() => {
           setMessage($("account-message"), "网络异常，请刷新页面重试。", "error");
         });
       })();

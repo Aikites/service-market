@@ -68,20 +68,21 @@ describe('T-004 订单创建与列表', () => {
     expect(bad.status).toBe(400);
   });
 
-  it('预算超过 8 元或时间非法会被拒绝', async () => {
+  it('预算不设上限，但非法时间会被拒绝', async () => {
     const buyer = await registerUser(server.base, { name: '预算用户' });
+    // v8 起取消了单笔 ¥8 上限，大额订单应当放行。
     const over = await postJson(
       server.base,
       '/api/orders',
       {
-        title: '预算过高',
+        title: '预算很高也不拦',
         description: '这是一段足够长的描述文本。',
         location: '上海',
         priceCents: 801,
       },
       buyer.cookie
     );
-    expect(over.status).toBe(400);
+    expect(over.status).toBe(201);
 
     const past = await postJson(
       server.base,

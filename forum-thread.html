@@ -49,8 +49,10 @@
     <main class="shell">
       <div class="top">
         <div class="nav">
-          <a href="/">竞标大厅</a>
+          <a href="/hall">发单广场</a>
           <a class="active" href="/forum">论坛</a>
+          <a href="/my-orders">我的发单</a>
+          <a href="/messages">私信</a>
           <a href="/forum/new">发帖</a>
         </div>
         <div class="nav">
@@ -68,6 +70,7 @@
         <div class="actions">
           <button id="like" type="button">赞 <span id="like-count">0</span></button>
           <a id="board-link" href="/forum">返回板块</a>
+          <a class="hidden" id="dm-author" href="/messages">私信作者</a>
           <button class="danger hidden" id="delete" type="button">删除本帖</button>
         </div>
       </section>
@@ -146,6 +149,12 @@
           $("like-count").textContent = thread.likeCount;
           $("like").classList.toggle("liked", Boolean(thread.liked));
           $("delete").classList.toggle("hidden", !me || me.id !== thread.authorId);
+
+          // 私信作者：登录且不是自己的帖子时显示。
+          const dm = $("dm-author");
+          const canDm = Boolean(me && thread.authorId && me.id !== thread.authorId);
+          dm.classList.toggle("hidden", !canDm);
+          if (canDm) dm.href = "/messages?with=" + encodeURIComponent(thread.authorId);
         }
 
         function renderReplies(replies) {

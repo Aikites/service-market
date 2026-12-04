@@ -350,3 +350,25 @@ export async function deleteThread({ threadId, userId } = {}) {
     return { threadId: thread.id, deleted: true };
   });
 }
+
+// 管理员删帖：不校验作者，其余行为与作者删帖一致（软删除，回复一并隐藏）。
+export async function deleteThreadAsAdmin({ threadId } = {}) {
+  await ensureStore();
+
+  return mutateStore((store) => {
+    const thread = store.threads.find((item) => item.id === threadId);
+    if (!thread) throw new HttpError(404, '帖子不存在');
+    if (thread.status === THREAD_STATUS.DELETED) {
+      throw new HttpError(409, '帖子已经是删除状态');
+    }
+
+    const now = nowIso();
+    thread.status = THREAD_STATUS.DELETED;
+    thread.updatedAt = now;
+    for (const reply of store.replies) {
+      if (reply.threadId === thread.id) reply.status = THREAD_STATUS.DELETED;
+    }
+
+    return { threadId: thread.id, deleted: true };
+  });
+}

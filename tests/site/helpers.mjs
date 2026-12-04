@@ -31,6 +31,8 @@ export async function startServer(extraEnv = {}) {
     AUTH_DATA_FILE: authFile,
     FORUM_DATA_FILE: forumFile,
     ORDERS_DATA_FILE: ordersFile,
+    MESSAGES_DATA_FILE: join(dir, 'messages.json'),
+    REVIEWS_DATA_FILE: join(dir, 'reviews.json'),
     ADMIN_EMAIL: '',
     ADMIN_PASSWORD: '',
     ...extraEnv,
