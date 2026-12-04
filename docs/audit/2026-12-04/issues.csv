@@ -1,0 +1,13 @@
+id,severity,area,title,evidence,impact,suggested_fix,status
+AUD-001,P0,data,单实例 JSON 文件存储,"data/auth.json/forum.json/orders.json/messages.json/reviews.json；tmp+rename；进程内队列","多进程会互相覆盖；无事务/备份/迁移","迁移 SQLite 或 Postgres；先备份/导出",open
+AUD-002,P0,reproducibility,没有 seed / 演示数据脚本,"data/ 被 gitignore；新环境为空；管理员靠 env","换机/答辩不可复现","加 scripts/seed.mjs，买家/服务商/板块/订单/评价可重复生成",open
+AUD-003,P1,env,`.env.example` 缺少 MESSAGES/REVIEWS 变量,"README 列了，.env.example 没有","自定义路径易漏配","补 MESSAGES_DATA_FILE / REVIEWS_DATA_FILE",open
+AUD-004,P1,tests,新功能测试缺口,"订单 PATCH/DELETE、管理员 PATCH 用户/DELETE 帖子、私信边界、评价越权未覆盖","回归风险","按 test-coverage.md 补测试",open
+AUD-005,P1,tests,没有浏览器 E2E,"tests/ 只有 Vitest + HTTP","页面导航/按钮错误无法捕获","加 Playwright 三条主流程",open
+AUD-006,P1,automation,`chain/**` 控制层为空,"loop/run/state 等 0 字节","不能自动跑任务链/追踪状态","补齐控制层或明确手工流程",open
+AUD-007,P1,legacy,T-001 legacy 仍保留,"src/bid、tests/bid、bids/T-001、/api/bids 等","维护面积/新人困惑","确认后移入 legacy 或删除",open
+AUD-008,P2,security,错误响应可能泄漏内部信息,"legacy catch 返回 error.message","路径/异常暴露","统一通用错误 + 内部日志",partial
+AUD-009,P2,security,管理员操作没有 AuditLog,"改角色/删帖无审计","无法追溯","加 audit 文件/表",open
+AUD-010,P2,security,私信没有限流,"POST messages 无频率限制","可被刷屏","按 userId+peerId 限流",open
+AUD-011,P2,ops,没有备份/恢复/迁移流程,"只依赖 data/*.json","误删/损坏不可恢复","加 backup.mjs + 恢复文档",open
+AUD-012,P2,ops,没有部署/CI 说明,"无 Dockerfile/CI 可执行说明","评审无法复现线上演示","补 Dockerfile 或 systemd/PM2 + CI",open
