@@ -1,31 +1,43 @@
 // src/auth/routes.mjs —— 认证 HTTP 接口。
 //
-// 路由：POST /api/auth/register | /api/auth/login | /api/auth/logout，GET /api/auth/me。
+// 路由：POST /api/auth/register | /api/auth/login | /api/auth/logout，
+//       GET  /api/auth/me，
+//       POST /api/auth/verify-email | /resend-verification | /forgot-password | /reset-password。
 // 安全约束（tasks/T-002.md §5/§7）：
 //   - 注册角色固定 USER，客户端 role 一律忽略；
 //   - 邮箱不存在与密码错误返回同一条 401 文案；
-//   - 失败限流用进程内 Map（多实例失效，v0 单实例）；
+//   - 失败限流两层：IP+邮箱 5 次/分钟、同一 IP 的失败总闸（默认 50 次/10 分钟），
+//     都是进程内 Map（多实例失效，v0 单实例）；
 //   - 错误统一 { ok:false, error }，不返回堆栈。
 
 import { randomBytes } from 'node:crypto';
 import { ensureAdminUser } from './admin.mjs';
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from './http.mjs';
-import { getSession, publicUser } from './middleware.mjs';
+import { sendMail } from './mailer.mjs';
+import { getSession, publicUser, requireUser } from './middleware.mjs';
 import { checkPasswordPolicy, dummyVerify, hashPassword, verifyPassword } from './password.mjs';
 import {
   clearSessionCookie,
   createSession,
   revokeSession,
+  revokeUserSessions,
   sessionCookie,
   sessionTokenFromRequest,
 } from './session.mjs';
 import { mutateStore, readStore } from './store.mjs';
+import { TOKEN_PURPOSE, consumeEmailToken, createEmailToken, verifyEmailToken } from './tokens.mjs';
+import { clientIp } from '../net/client-ip.mjs';
+import { isDataError } from '../storage/data-error.mjs';
 
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
 const REGISTER_MAX_ATTEMPTS = 30;
 const REGISTER_IP_MAX_ATTEMPTS = 200;
 const LOGIN_WINDOW_MS = 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
+// 第二道闸：同一 IP 在一段时间内的失败总数。按 IP 记而不是按 IP+邮箱，
+// 否则换邮箱就绕过了「5 次/分钟」。阈值给得宽，避免把共用出口（宿舍、公司 NAT）锁死。
+const LOGIN_IP_WINDOW_MS = envInt('LOGIN_IP_WINDOW_MS', 10 * 60 * 1000, 1);
+const LOGIN_IP_MAX_FAILURES = envInt('LOGIN_IP_MAX_FAILURES', 50, 1);
 const MAX_TRACKED_KEYS = 5000;
 const EMAIL_MAX_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -35,10 +47,19 @@ const NAME_MAX_LENGTH = 30;
 const registerAttempts = new Map();
 const registerIpAttempts = new Map();
 const loginFailures = new Map();
+const loginIpFailures = new Map();
+// B2-7：重发验证邮件 3 次/10 分钟；忘记密码按 IP 5 次/10 分钟（不区分邮箱是否存在）。
+const verifyResendAttempts = new Map();
+const forgotAttempts = new Map();
+const VERIFY_RESEND_WINDOW_MS = 10 * 60 * 1000;
+const VERIFY_RESEND_MAX = 3;
+const FORGOT_WINDOW_MS = 10 * 60 * 1000;
+const FORGOT_MAX = 5;
 
-function clientIp(req) {
-  const socketAddress = req.socket && req.socket.remoteAddress;
-  return String(socketAddress || (req.headers && req.headers['x-forwarded-for']) || 'unknown');
+function envInt(name, fallback, min) {
+  const raw = Number(process.env[name]);
+  if (!Number.isFinite(raw) || raw < min) return fallback;
+  return Math.floor(raw);
 }
 
 function sweep(map, windowMs) {
@@ -88,6 +109,54 @@ function validateEmail(email) {
 
 function sendError(res, status, message, extraHeaders = {}) {
   return sendJson(res, status, { ok: false, error: message }, extraHeaders);
+}
+
+// 邮件里的链接前缀：优先 SITE_ORIGIN，其次按请求头推断（反向代理时看 x-forwarded-proto）。
+function siteOrigin(req) {
+  const configured = String(process.env.SITE_ORIGIN || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  const forwarded = String((req.headers && req.headers['x-forwarded-proto']) || '')
+    .split(',')[0]
+    .trim();
+  const proto = forwarded === 'https' ? 'https' : 'http';
+  const host = String((req.headers && req.headers.host) || '127.0.0.1:3000');
+  return `${proto}://${host}`;
+}
+
+async function sendVerificationEmail(user, origin) {
+  const token = await createEmailToken({ userId: user.id, purpose: TOKEN_PURPOSE.VERIFY_EMAIL });
+  const link = `${origin}/verify-email?token=${encodeURIComponent(token)}`;
+  await sendMail({
+    to: user.email,
+    subject: '验证你的邮箱',
+    text: [
+      `${user.name}，你好：`,
+      '',
+      '请打开下面的链接完成邮箱验证（24 小时内有效）：',
+      link,
+      '',
+      '如果不是你本人操作，忽略这封邮件即可。',
+    ].join('\n'),
+  });
+  return link;
+}
+
+async function sendResetEmail(user, origin) {
+  const token = await createEmailToken({ userId: user.id, purpose: TOKEN_PURPOSE.RESET_PASSWORD });
+  const link = `${origin}/reset-password?token=${encodeURIComponent(token)}`;
+  await sendMail({
+    to: user.email,
+    subject: '重置你的登录密码',
+    text: [
+      `${user.name}，你好：`,
+      '',
+      '请打开下面的链接设置新密码（30 分钟内有效，且只能使用一次）：',
+      link,
+      '',
+      '如果不是你本人操作，忽略这封邮件，原密码不受影响。',
+    ].join('\n'),
+  });
+  return link;
 }
 
 async function handleRegister(req, res) {
@@ -148,8 +217,15 @@ async function handleRegister(req, res) {
         passwordHash,
         // 角色固定 USER；body.role 一律忽略，防止自升管理员。
         role: 'USER',
+        status: 'ACTIVE',
+        // B2-7：注册默认未验证；不强制拦截业务，只在页面上提示 + 可重发。
+        emailVerified: false,
+        emailVerifiedAt: null,
         createdAt: now,
         updatedAt: now,
+        // 注册/登录 IP 用于 §2.3 团伙识别（同 IP 交叉互评报警），只在服务端留存。
+        lastIp: ip || null,
+        lastSeenAt: now,
       };
       data.users.push(user);
       return user;
@@ -160,16 +236,41 @@ async function handleRegister(req, res) {
   }
 
   const { token } = await createSession(created.id);
-  return sendJson(res, 201, { ok: true, user: publicUser(created) }, { 'set-cookie': sessionCookie(token) });
+
+  // 验证邮件发不出去不影响注册：账号已写入，用户可以在页面上点「重新发送」。
+  let verificationSent = false;
+  try {
+    await sendVerificationEmail(created, siteOrigin(req));
+    verificationSent = true;
+  } catch (error) {
+    console.error('[auth] 验证邮件发送失败:', error && error.message ? error.message : error);
+  }
+
+  return sendJson(
+    res,
+    201,
+    { ok: true, user: publicUser(created), verificationSent },
+    { 'set-cookie': sessionCookie(token, req) }
+  );
 }
 
 async function handleLogin(req, res) {
   assertSameOrigin(req);
 
+  const ip = clientIp(req);
+
+  // 先按 IP 判闸，再解析请求体：被拦下的请求不再消耗解析开销。
+  const ipLimit = checkLimit(loginIpFailures, ip, LOGIN_IP_WINDOW_MS, LOGIN_IP_MAX_FAILURES);
+  if (ipLimit.limited) {
+    return sendError(res, 429, '登录尝试过于频繁，请稍后再试', {
+      'retry-after': String(ipLimit.retryAfter),
+    });
+  }
+
   const body = await readJsonBody(req);
   const email = normalizeEmail(body.email);
   const password = typeof body.password === 'string' ? body.password : '';
-  const key = `${clientIp(req)}|${email}`;
+  const key = `${ip}|${email}`;
 
   const limit = checkLimit(loginFailures, key, LOGIN_WINDOW_MS, LOGIN_MAX_FAILURES);
   if (limit.limited) {
@@ -183,13 +284,31 @@ async function handleLogin(req, res) {
 
   if (!user || !passwordOk) {
     noteAttempt(loginFailures, key, LOGIN_WINDOW_MS);
+    // IP 桶只记失败、且成功不清零：否则拿到一个已知正确账号就能「洗白」整轮撞库。
+    noteAttempt(loginIpFailures, ip, LOGIN_IP_WINDOW_MS);
     // 不区分「邮箱不存在」和「密码错误」。
     return sendError(res, 401, '邮箱或密码错误');
   }
 
+  // 封禁提示放在密码校验之后：不知道密码的人无法借登录接口探测账号状态。
+  if (user.status === 'BANNED') {
+    return sendError(res, 403, '账号已被封禁，如有疑问请联系管理员');
+  }
+
   loginFailures.delete(key);
+  // 记录最近登录 IP（§2.3 诈骗团伙识别用），失败不阻断登录。
+  try {
+    await mutateStore((data) => {
+      const target = data.users.find((item) => item.id === user.id);
+      if (!target) return;
+      target.lastIp = ip || target.lastIp || null;
+      target.lastSeenAt = new Date().toISOString();
+    });
+  } catch {
+    /* IP 记录失败不影响登录 */
+  }
   const { token } = await createSession(user.id);
-  return sendJson(res, 200, { ok: true, user: publicUser(user) }, { 'set-cookie': sessionCookie(token) });
+  return sendJson(res, 200, { ok: true, user: publicUser(user) }, { 'set-cookie': sessionCookie(token, req) });
 }
 
 async function handleLogout(req, res) {
@@ -197,7 +316,7 @@ async function handleLogout(req, res) {
   const token = sessionTokenFromRequest(req);
   if (token) await revokeSession(token);
   // 幂等：未登录也返回 200。
-  return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie() });
+  return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) });
 }
 
 async function handleMe(req, res) {
@@ -210,11 +329,113 @@ async function handleMe(req, res) {
   });
 }
 
+async function handleVerifyEmail(req, res) {
+  assertSameOrigin(req);
+  const body = await readJsonBody(req);
+  const userId = await consumeEmailToken({
+    token: body.token,
+    purpose: TOKEN_PURPOSE.VERIFY_EMAIL,
+  });
+  if (!userId) return sendError(res, 400, '链接无效或已过期，请重新发送验证邮件');
+
+  const user = await mutateStore((data) => {
+    const target = data.users.find((item) => item.id === userId);
+    if (!target) return null;
+    target.emailVerified = true;
+    target.emailVerifiedAt = new Date().toISOString();
+    target.updatedAt = target.emailVerifiedAt;
+    return target;
+  });
+  if (!user) return sendError(res, 400, '账号不存在');
+  return sendJson(res, 200, { ok: true, user: publicUser(user) });
+}
+
+async function handleResendVerification(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  if (user.emailVerified === true) return sendError(res, 409, '邮箱已验证，无需重复发送');
+
+  const limit = checkLimit(verifyResendAttempts, user.id, VERIFY_RESEND_WINDOW_MS, VERIFY_RESEND_MAX);
+  if (limit.limited) {
+    return sendError(res, 429, '发送过于频繁，请稍后再试', { 'retry-after': String(limit.retryAfter) });
+  }
+  noteAttempt(verifyResendAttempts, user.id, VERIFY_RESEND_WINDOW_MS);
+
+  try {
+    await sendVerificationEmail(user, siteOrigin(req));
+  } catch (error) {
+    console.error('[auth] 重发验证邮件失败:', error && error.message ? error.message : error);
+    return sendError(res, 503, '邮件服务暂不可用，请稍后再试');
+  }
+  return sendJson(res, 200, { ok: true, sent: true });
+}
+
+async function handleForgotPassword(req, res) {
+  assertSameOrigin(req);
+  const ip = clientIp(req);
+
+  // 按 IP 限流：无论邮箱是否存在都占额度，避免用频率差探测账号是否存在。
+  const limit = checkLimit(forgotAttempts, ip, FORGOT_WINDOW_MS, FORGOT_MAX);
+  if (limit.limited) {
+    return sendError(res, 429, '请求过于频繁，请稍后再试', { 'retry-after': String(limit.retryAfter) });
+  }
+  noteAttempt(forgotAttempts, ip, FORGOT_WINDOW_MS);
+
+  const body = await readJsonBody(req);
+  const email = normalizeEmail(body.email);
+  const user = readStore().users.find((item) => item.email === email && item.status === 'ACTIVE');
+
+  // 恒返回 200：不暴露邮箱是否注册。
+  if (user) {
+    try {
+      await sendResetEmail(user, siteOrigin(req));
+    } catch (error) {
+      console.error('[auth] 重置邮件发送失败:', error && error.message ? error.message : error);
+    }
+  }
+  return sendJson(res, 200, { ok: true, sent: true });
+}
+
+async function handleResetPassword(req, res) {
+  assertSameOrigin(req);
+  const body = await readJsonBody(req);
+  const password = typeof body.password === 'string' ? body.password : '';
+
+  const userId = verifyEmailToken({ token: body.token, purpose: TOKEN_PURPOSE.RESET_PASSWORD });
+  if (!userId) return sendError(res, 400, '链接无效或已过期，请重新申请重置密码');
+
+  const user = readStore().users.find((item) => item.id === userId);
+  if (!user) return sendError(res, 400, '账号不存在');
+
+  const problem = checkPasswordPolicy(password, user.email);
+  if (problem) return sendError(res, 400, problem);
+
+  const passwordHash = await hashPassword(password);
+  const now = new Date().toISOString();
+  await mutateStore((data) => {
+    const target = data.users.find((item) => item.id === userId);
+    if (!target) return;
+    target.passwordHash = passwordHash;
+    target.passwordChangedAt = now;
+    target.updatedAt = now;
+  });
+  // 用完即焚：先校验密码再消费令牌，密码不合规时链接还能再用。
+  await consumeEmailToken({ token: body.token, purpose: TOKEN_PURPOSE.RESET_PASSWORD });
+  // 改密后所有旧会话失效（含当前浏览器）。
+  await revokeUserSessions(userId);
+
+  return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) });
+}
+
 const ROUTES = {
   '/api/auth/register': { POST: handleRegister },
   '/api/auth/login': { POST: handleLogin },
   '/api/auth/logout': { POST: handleLogout },
   '/api/auth/me': { GET: handleMe },
+  '/api/auth/verify-email': { POST: handleVerifyEmail },
+  '/api/auth/resend-verification': { POST: handleResendVerification },
+  '/api/auth/forgot-password': { POST: handleForgotPassword },
+  '/api/auth/reset-password': { POST: handleResetPassword },
 };
 
 // 返回 true 表示该请求已被认证路由接管，false 表示交给 server.js 继续匹配。
@@ -234,6 +455,9 @@ export async function handleAuthRoute(req, res, pathname) {
   } catch (error) {
     if (error instanceof HttpError) {
       sendError(res, error.status, error.message);
+    } else if (isDataError(error)) {
+      console.error('[auth] 数据文件异常:', error.kind || 'unknown');
+      sendError(res, 503, '数据文件异常，请联系管理员');
     } else if (!res.headersSent) {
       console.error('[auth] 认证接口内部错误:', error && error.message ? error.message : 'unknown');
       sendError(res, 500, '服务暂时不可用');

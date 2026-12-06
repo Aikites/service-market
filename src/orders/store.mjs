@@ -4,12 +4,16 @@
 //   - 默认 data/orders.json，可用 ORDERS_DATA_FILE 覆盖（测试必须用临时文件）；
 //   - 目录不存在时创建；tmp + rename 原子替换；同进程写操作用 Promise 队列串行；
 //   - 读取时不做状态迁移，状态机由 service 层负责；
+//   - 只读读取走 src/storage/read-cache.mjs 的解析缓存（按 mtime/size 失效），
+//     写路径不走缓存，落盘后主动忘掉缓存；
 //   - 这是单实例文件存储，不是生产数据库。
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { DataError } from '../storage/data-error.mjs';
+import { forget, readCached } from '../storage/read-cache.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/orders.json';
@@ -33,7 +37,11 @@ export function emptyStore() {
 }
 
 export function readStore() {
-  const file = ordersFilePath();
+  return readCached(ordersFilePath(), parseStoreFile);
+}
+
+// 不走缓存的解析：写路径专用（读到的对象会被就地修改，不能留在缓存里）。
+function parseStoreFile(file) {
   if (!existsSync(file)) return emptyStore();
 
   const text = readFileSync(file, 'utf8');
@@ -43,7 +51,7 @@ export function readStore() {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error('订单数据文件损坏，需人工处理');
+    throw new DataError('订单');
   }
 
   return {
@@ -69,6 +77,7 @@ export function writeStore(data) {
     /* Windows 上 chmod 可能无效，忽略 */
   }
   renameSync(tmp, file);
+  forget(file);
   return payload;
 }
 
@@ -76,7 +85,7 @@ let writeQueue = Promise.resolve();
 
 export function mutateStore(mutator) {
   const task = writeQueue.then(async () => {
-    const data = readStore();
+    const data = parseStoreFile(ordersFilePath());
     const result = await mutator(data);
     writeStore(data);
     return result;

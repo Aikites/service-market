@@ -11,6 +11,7 @@
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireUser } from '../auth/middleware.mjs';
+import { isDataError } from '../storage/data-error.mjs';
 import { reputationOf, reputationsOf, reviewsOfOrder, submitReview } from './service.mjs';
 
 const ID = '([A-Za-z0-9_-]{1,64})';
@@ -71,6 +72,9 @@ export async function handleReviewRoute(req, res, pathname, searchParams = new U
   } catch (error) {
     if (error instanceof HttpError) {
       sendJson(res, error.status, { ok: false, error: error.message });
+    } else if (isDataError(error)) {
+      console.error('[reviews] 数据文件异常:', error.kind || 'unknown');
+      sendJson(res, 503, { ok: false, error: '数据文件异常，请联系管理员' });
     } else if (!res.headersSent) {
       console.error('[reviews] 评价接口内部错误:', error && error.message ? error.message : 'unknown');
       sendJson(res, 500, { ok: false, error: '服务暂时不可用' });

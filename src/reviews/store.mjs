@@ -6,14 +6,20 @@
 //   - 同进程写操作用 Promise 队列串行，避免并发写坏 JSON。
 //
 // 结构：
-//   reviews: [{ id, orderId, fromId, toId, role, rating, comment, createdAt }]
+//   reviews: [{ id, orderId, fromId, toId, role, rating, comment, createdAt,
+//               counted, groupAt, groupOrderId, voidedAt, voidedBy, voidedReason }]
+//   counted=false 表示「同一对用户 7 天内重复评价」，展示但不计信用分；
+//   voidedAt 非空表示被后台判定刷单并作废，同样不计分。
 //   role 是评价人身份：'buyer'（发单方评接单人）/ 'provider'（接单人评发单方）。
 //   一个订单里每个用户最多一条：orderId + fromId 唯一。
+// 只读读取走解析缓存，写路径不走缓存（见 src/storage/read-cache.mjs）。
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DataError } from '../storage/data-error.mjs';
+import { forget, readCached } from '../storage/read-cache.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/reviews.json';
@@ -55,6 +61,12 @@ function normalizeReview(raw) {
     rating,
     comment: text(raw.comment),
     createdAt: text(raw.createdAt, new Date(0).toISOString()),
+    counted: raw.counted !== false,
+    groupAt: raw.groupAt ? text(raw.groupAt) : null,
+    groupOrderId: raw.groupOrderId ? text(raw.groupOrderId) : null,
+    voidedAt: raw.voidedAt ? text(raw.voidedAt) : null,
+    voidedBy: raw.voidedBy ? text(raw.voidedBy) : null,
+    voidedReason: raw.voidedReason ? text(raw.voidedReason) : null,
   };
 }
 
@@ -67,7 +79,11 @@ function normalizeStore(raw) {
 }
 
 export function readStore() {
-  const file = reviewsFilePath();
+  return readCached(reviewsFilePath(), parseStoreFile);
+}
+
+// 不走缓存的解析：写路径专用。
+function parseStoreFile(file) {
   if (!existsSync(file)) return emptyStore();
 
   const content = readFileSync(file, 'utf8');
@@ -77,7 +93,7 @@ export function readStore() {
   try {
     parsed = JSON.parse(content);
   } catch {
-    throw new Error('评价数据文件损坏，需人工处理');
+    throw new DataError('评价');
   }
   return normalizeStore(parsed);
 }
@@ -95,6 +111,7 @@ export function writeStore(data) {
     /* Windows 上 chmod 可能无效，忽略 */
   }
   renameSync(tmp, file);
+  forget(file);
   return payload;
 }
 
@@ -102,7 +119,7 @@ let writeQueue = Promise.resolve();
 
 export function mutateStore(mutator) {
   const task = writeQueue.then(async () => {
-    const data = readStore();
+    const data = parseStoreFile(reviewsFilePath());
     const result = await mutator(data);
     writeStore(data);
     return result;

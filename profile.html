@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>个人主页</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 900px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      .panel { margin-bottom: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+      .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+      h1 { margin: 0; font-size: 24px; }
+      h2 { margin: 0 0 12px; font-size: 15px; }
+      .meta { color: var(--muted); font-size: 12px; }
+      .badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); }
+      .follow { padding: 9px 16px; border: 1px solid var(--accent); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; }
+      .follow.following { border-color: var(--line); color: var(--muted); }
+      .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-top: 16px; }
+      .stat { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+      .stat b { display: block; font-size: 20px; }
+      .stat span { color: var(--muted); font-size: 12px; }
+      .thread { padding: 10px 0; border-bottom: 1px solid var(--line); }
+      .thread:last-child { border-bottom: 0; }
+      .thread a { font-weight: 600; }
+      .thread p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+      .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+      .tabs button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .tabs button.active { border-color: var(--accent); color: var(--accent); }
+      .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+      .person { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+      .message { min-height: 20px; color: var(--muted); font-size: 13px; }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+      .empty { color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/hall">发单广场</a>
+          <a href="/forum">论坛</a>
+          <a href="/feed">动态</a>
+          <a href="/my-orders">我的发单</a>
+          <a href="/messages">私信</a>
+          <span data-notify-bell></span>
+        </div>
+        <div class="nav">
+          <span class="who hidden" id="who"></span>
+          <a id="nav-login" href="/login">登录</a>
+          <a id="nav-register" href="/register">注册</a>
+          <button class="hidden" id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="head">
+          <div>
+            <h1 id="name">正在加载…</h1>
+            <div class="meta" id="meta"></div>
+          </div>
+          <button class="follow hidden" id="follow" type="button">关注</button>
+        </div>
+        <div class="stats" id="stats"></div>
+      </section>
+
+      <section class="panel">
+        <h2>最近发布</h2>
+        <div id="threads"></div>
+        <p class="empty hidden" id="threads-empty">还没有发过帖子。</p>
+      </section>
+
+      <section class="panel">
+        <div class="tabs">
+          <button class="active" id="tab-followers" type="button">粉丝</button>
+          <button id="tab-following" type="button">关注</button>
+        </div>
+        <div class="people" id="people"></div>
+        <p class="empty hidden" id="people-empty">这里还没有人。</p>
+      </section>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        const userId = parts[0] === "u" ? decodeURIComponent(parts[1] || "") : new URLSearchParams(location.search).get("id") || "";
+        let me = null;
+        let profile = null;
+        let listKind = "followers";
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function formatDate(value) {
+          const time = new Date(value);
+          return Number.isNaN(time.getTime()) ? "" : time.toLocaleDateString("zh-CN");
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text != null) node.textContent = text;
+          return node;
+        }
+
+        const TIER_TEXT = { HIGH: "高信用", NORMAL: "正常", LOW: "低信用" };
+
+        function renderStats(stats) {
+          const box = $("stats");
+          box.textContent = "";
+          for (const [label, value] of [
+            ["帖子", stats.threadCount],
+            ["回复", stats.replyCount],
+            ["收到赞", stats.likeReceived],
+            ["粉丝", stats.followerCount],
+            ["关注", stats.followingCount],
+          ]) {
+            const item = el("div", "stat");
+            item.appendChild(el("b", null, String(value)));
+            item.appendChild(el("span", null, label));
+            box.appendChild(item);
+          }
+        }
+
+        function renderProfile(data) {
+          profile = data;
+          document.title = data.name + " · 个人主页";
+          $("name").textContent = data.name;
+          if (data.status === "BANNED") $("name").appendChild(el("span", "badge", "已封禁"));
+
+          const meta = [
+            "加入于 " + (formatDate(data.joinedAt) || "未知"),
+            TIER_TEXT[data.creditTier] || data.creditTier,
+            data.reputation && data.reputation.count
+              ? `评价 ${data.reputation.count} 条 · ${data.reputation.average} 分`
+              : "暂无评价",
+          ];
+          $("meta").textContent = meta.join(" · ");
+
+          renderStats(data.stats);
+
+          const threads = $("threads");
+          threads.textContent = "";
+          for (const thread of data.recentThreads) {
+            const row = el("div", "thread");
+            const link = el("a", null, thread.title);
+            link.href = "/forum/thread/" + encodeURIComponent(thread.id);
+            row.appendChild(link);
+            row.appendChild(el("p", null, thread.excerpt + " · " + thread.replyCount + " 回复 · " + thread.likeCount + " 赞"));
+            threads.appendChild(row);
+          }
+          $("threads-empty").classList.toggle("hidden", data.recentThreads.length > 0);
+
+          const follow = $("follow");
+          const canFollow = Boolean(me) && !data.isSelf && data.status !== "BANNED";
+          follow.classList.toggle("hidden", !canFollow);
+          follow.textContent = data.following ? "已关注" : "关注";
+          follow.classList.toggle("following", data.following);
+        }
+
+        async function loadProfile() {
+          const response = await fetch("/api/users/" + encodeURIComponent(userId) + "/profile", {
+            headers: { accept: "application/json" },
+          });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok || !payload.ok) throw new Error(payload.error || "资料加载失败");
+          renderProfile(payload.profile);
+        }
+
+        async function loadPeople(kind) {
+          listKind = kind;
+          $("tab-followers").classList.toggle("active", kind === "followers");
+          $("tab-following").classList.toggle("active", kind === "following");
+          const box = $("people");
+          box.textContent = "";
+          try {
+            const response = await fetch(
+              "/api/users/" + encodeURIComponent(userId) + "/" + kind + "?limit=50",
+              { headers: { accept: "application/json" } }
+            );
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) throw new Error(payload.error || "列表加载失败");
+            for (const person of payload.items) {
+              const cell = el("a", "person", person.name);
+              cell.href = "/u/" + encodeURIComponent(person.id);
+              box.appendChild(cell);
+            }
+            $("people-empty").classList.toggle("hidden", payload.items.length > 0);
+          } catch (error) {
+            setMessage(error.message, "error");
+          }
+        }
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            me = (await response.json()).user;
+            $("who").textContent = me.name + " · " + me.role;
+            $("who").classList.remove("hidden");
+            $("nav-logout").classList.remove("hidden");
+            $("nav-login").classList.add("hidden");
+            $("nav-register").classList.add("hidden");
+          } catch {
+            me = null;
+          }
+        }
+
+        async function toggleFollow() {
+          if (!me) {
+            window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+            return;
+          }
+          const button = $("follow");
+          button.disabled = true;
+          try {
+            const response = await fetch("/api/users/" + encodeURIComponent(userId) + "/follow", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: "{}",
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "操作失败", "error");
+              return;
+            }
+            setMessage(payload.following ? "已关注" : "已取消关注", "ok");
+            await loadProfile();
+            await loadPeople(listKind);
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        $("follow").addEventListener("click", toggleFollow);
+        $("tab-followers").addEventListener("click", () => loadPeople("followers"));
+        $("tab-following").addEventListener("click", () => loadPeople("following"));
+        $("nav-logout").addEventListener("click", async () => {
+          await fetch("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+          window.location.href = "/";
+        });
+
+        refreshAuth()
+          .then(() => loadProfile())
+          .then(() => loadPeople("followers"))
+          .catch((error) => setMessage(error.message, "error"));
+      })();
+    </script>
+  <script src="/assets/notify.js" defer></script>
+  </body>
+</html>

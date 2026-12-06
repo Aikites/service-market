@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 发单平台服务：论坛 + 发单/抢单 + 账号。不调用大模型、不联网、不写 chain/**。
-// 仍保留 /api/bids、/api/bid-result、/api/budget 三个旧的只读接口，页面已不再使用。
+// 仍保留 /api/bids、/api/bid-result、/api/budget 三个旧的只读接口，页面已不再使用，仅管理员可读。
 
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -15,6 +15,12 @@ import { handleForumRoute } from './src/forum/routes.mjs';
 import { handleOrderRoute } from './src/orders/routes.mjs';
 import { handleReviewRoute } from './src/reviews/routes.mjs';
 import { handleMessageRoute } from './src/messages/routes.mjs';
+import { handleRiskRoute } from './src/risk/routes.mjs';
+import { handleSocialRoute } from './src/social/routes.mjs';
+import { handleUploadRoute, serveUpload } from './src/uploads/routes.mjs';
+import { handleNotifyRoute } from './src/notify/routes.mjs';
+import { checkDataHealth } from './src/health.mjs';
+import { isDataError } from './src/storage/data-error.mjs';
 import {
   buildBudgetContext,
   buildPricingIndex,
@@ -273,6 +279,19 @@ function sendJson(res, status, payload, method = 'GET') {
   res.end(body);
 }
 
+// 旧竞标接口（T-001 legacy）依赖 tasks/T-001.md 与 chain/*.json，这些数据不随站点部署。
+// 缺数据时给固定 503，避免把内部路径、文件名或解析细节回给客户端。
+function sendLegacyJson(res, method, build) {
+  let payload;
+  try {
+    payload = build();
+  } catch (error) {
+    console.error('[legacy] 旧竞标接口数据不可用:', error && error.message ? error.message : error);
+    return sendJson(res, 503, { ok: false, error: '旧竞标数据未就绪，该功能未随本站点部署' }, method);
+  }
+  return sendJson(res, 200, payload, method);
+}
+
 function sendFile(res, relativePath, method) {
   const file = absolute(relativePath);
   if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size === 0) {
@@ -396,6 +415,24 @@ async function handle(req, res) {
     if (handled) return;
   }
 
+  // 风控：/api/risk/* 与 /api/users/:id/status，含 POST 申诉，先于只读闸门。
+  if (pathname.startsWith('/api/risk/') || pathname.startsWith('/api/users/')) {
+    const handled = await handleRiskRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
+  // 图片上传：POST 需要登录，必须在只读闸门之前。
+  if (pathname === '/api/uploads/image') {
+    const handled = await handleUploadRoute(req, res, pathname);
+    if (handled) return;
+  }
+
+  // 个人主页 / 关注 / 动态流：资料公开读、关注需登录，必须在只读闸门之前。
+  if (pathname === '/api/feed' || pathname.startsWith('/api/users/')) {
+    const handled = await handleSocialRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
   // 评价与信用：POST /api/orders/:id/review 必须先于订单路由，
   // 否则会被订单路由之后的「只读方法闸门」挡成 405。
   if (pathname.startsWith('/api/orders/') || pathname === '/api/users' || pathname.startsWith('/api/users/')) {
@@ -415,6 +452,12 @@ async function handle(req, res) {
     if (handled) return;
   }
 
+  // 通知中心：全部需要登录，含 POST（标记已读），先于只读方法闸门。
+  if (pathname === '/api/notifications' || pathname.startsWith('/api/notifications/')) {
+    const handled = await handleNotifyRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
   // 运营管理接口：含 PATCH/DELETE，必须在只读方法闸门之前。
   if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
     const handled = await handleAdminRoute(req, res, pathname, searchParams);
@@ -425,37 +468,47 @@ async function handle(req, res) {
     return sendJson(res, 405, { ok: false, error: '只读接口，仅支持 GET' }, method);
   }
 
+  // 旧的预算/竞标/评标结果接口含内部策略、评分权重与中标信息，仅管理员可读。
+  if (pathname === '/api/budget' || pathname === '/api/bids' || pathname === '/api/bid-result') {
+    const session = await getSession(req);
+    if (!session) return sendJson(res, 401, { ok: false, error: '未登录' }, method);
+    if (session.user.role !== 'ADMIN') {
+      return sendJson(res, 403, { ok: false, error: '需要管理员权限' }, method);
+    }
+  }
+
   try {
     if (pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true }, method);
+      // 数据文件损坏时返回 503：watchdog 只记录不重启（重启修不好坏文件）。
+      const health = checkDataHealth();
+      if (!health.ok) {
+        console.error(`[health] 数据文件异常：${health.broken.join(', ')}`);
+        return sendJson(res, 503, { ok: false, error: '数据文件异常' }, method);
+      }
+      return sendJson(res, 200, { ok: true, data: 'ok' }, method);
     }
 
     if (pathname === '/api/budget') {
-      const context = loadContext();
-      return sendJson(res, 200, { ok: true, ...budgetPayload(context) }, method);
+      return sendLegacyJson(res, method, () => ({ ok: true, ...budgetPayload(loadContext()) }));
     }
 
     if (pathname === '/api/bids') {
-      const context = loadContext();
-      const loaded = listBids(context);
-      return sendJson(
-        res,
-        200,
-        {
+      return sendLegacyJson(res, method, () => {
+        const context = loadContext();
+        const loaded = listBids(context);
+        return {
           ok: true,
           bid_dir: loaded.bid_dir,
           exists: loaded.exists,
           count: loaded.bids.length,
           parse_errors: loaded.parse_errors,
           bids: loaded.bids.map(sanitizeBid),
-        },
-        method
-      );
+        };
+      });
     }
 
     if (pathname === '/api/bid-result') {
-      const context = loadContext();
-      return sendJson(res, 200, loadResult(context), method);
+      return sendLegacyJson(res, method, () => loadResult(loadContext()));
     }
 
     // 首页 = 论坛（T-005 起）；发单广场在 /hall。
@@ -490,6 +543,28 @@ async function handle(req, res) {
 
     if (/^\/forum\/thread\/[^/]+$/.test(pathname)) {
       return sendFile(res, 'forum-thread.html', method);
+    }
+
+    // 第二批：个人主页与动态流。id 由前端从路径/查询串读取，页面是同一个静态壳。
+    if (/^\/u\/[^/]+$/.test(pathname) || pathname === '/profile' || pathname === '/profile.html') {
+      return sendFile(res, 'profile.html', method);
+    }
+
+    if (pathname === '/feed' || pathname === '/feed.html') {
+      return sendFile(res, 'feed.html', method);
+    }
+
+    // 第二批：邮箱验证与找回密码页面。
+    if (pathname === '/verify-email' || pathname === '/verify-email.html') {
+      return sendFile(res, 'verify-email.html', method);
+    }
+
+    if (pathname === '/forgot-password' || pathname === '/forgot-password.html') {
+      return sendFile(res, 'forgot-password.html', method);
+    }
+
+    if (pathname === '/reset-password' || pathname === '/reset-password.html') {
+      return sendFile(res, 'reset-password.html', method);
     }
 
     // /orders 是旧入口，统一跳到 /hall 发单广场；/orders/new 和 /orders/:id 仍保留。
@@ -535,6 +610,21 @@ async function handle(req, res) {
       return sendFile(res, 'admin.html', method);
     }
 
+    // 共享脚本：只放行白名单里的文件，不开放目录浏览，也不做路径拼接。
+    if (pathname.startsWith('/assets/')) {
+      const ASSETS = { 'notify.js': 'assets/notify.js' };
+      const name = pathname.slice('/assets/'.length);
+      if (!Object.prototype.hasOwnProperty.call(ASSETS, name)) {
+        return sendJson(res, 404, { ok: false, error: '资源不存在' }, method);
+      }
+      return sendFile(res, ASSETS[name], method);
+    }
+
+    // 上传图片的静态读取：严格命名正则，只允许 /uploads/<随机名>.<图片扩展名>。
+    if (pathname.startsWith('/uploads/')) {
+      return serveUpload(res, pathname, method);
+    }
+
     if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
       res.writeHead(200, {
         'content-type': 'image/svg+xml',
@@ -555,7 +645,13 @@ async function handle(req, res) {
     }
     return sendHtml(res, 404, NOT_FOUND_PAGE);
   } catch (error) {
-    return sendJson(res, 500, { ok: false, error: error.message }, method);
+    // 未预期的异常只写服务端日志：堆栈/路径可能含内部信息，不回给客户端。
+    console.error(`[http] ${method} ${pathname} 未处理异常:`, error && error.stack ? error.stack : error);
+    // 数据文件损坏统一 503，和 /api/health 与各业务路由保持同一口径。
+    if (isDataError(error)) {
+      return sendJson(res, 503, { ok: false, error: '数据文件异常，请联系管理员' }, method);
+    }
+    return sendJson(res, 500, { ok: false, error: '服务暂时不可用' }, method);
   }
 }
 
@@ -564,8 +660,9 @@ const server = createServer((req, res) => {
   res.gzipOk = req.method === 'GET' && /\bgzip\b/i.test(acceptEncoding);
 
   handle(req, res).catch((error) => {
+    console.error('[http] 请求处理失败:', error && error.stack ? error.stack : error);
     if (!res.headersSent) {
-      sendJson(res, 500, { ok: false, error: error.message });
+      sendJson(res, 500, { ok: false, error: '服务暂时不可用' });
     } else {
       res.end();
     }

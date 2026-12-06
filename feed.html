@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>动态</title>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 900px; margin: 0 auto; padding: 26px 18px 56px; }
+      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .nav a.active { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .who { color: var(--muted); font-size: 12px; }
+      .panel { margin-bottom: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+      h1 { margin: 0 0 6px; font-size: 22px; }
+      h2 { margin: 0 0 12px; font-size: 15px; }
+      .hint { margin: 0; color: var(--muted); font-size: 13px; }
+      .thread { padding: 12px 0; border-bottom: 1px solid var(--line); }
+      .thread:last-child { border-bottom: 0; }
+      .thread a.title { font-weight: 600; }
+      .thread .meta { margin-top: 4px; color: var(--muted); font-size: 12px; }
+      .thread p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+      .pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+      .pager button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+      .pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .empty { color: var(--muted); font-size: 13px; }
+      .message { min-height: 20px; color: var(--muted); font-size: 13px; }
+      .message[data-kind="error"] { color: var(--bad); }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="top">
+        <div class="nav">
+          <a href="/hall">发单广场</a>
+          <a href="/forum">论坛</a>
+          <a class="active" href="/feed">动态</a>
+          <a href="/my-orders">我的发单</a>
+          <a href="/messages">私信</a>
+          <span data-notify-bell></span>
+        </div>
+        <div class="nav">
+          <span class="who" id="who"></span>
+          <button id="nav-logout" type="button">退出</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <h1 id="title">动态</h1>
+        <p class="hint" id="hint">正在加载…</p>
+      </section>
+
+      <section class="panel">
+        <h2>帖子</h2>
+        <div id="items"></div>
+        <p class="empty hidden" id="empty">还没有内容。</p>
+        <div class="pager">
+          <span id="page-info">第 1 / 1 页</span>
+          <span>
+            <button id="prev" type="button">上一页</button>
+            <button id="next" type="button">下一页</button>
+          </span>
+        </div>
+      </section>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script>
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        let page = 1;
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function formatTime(value) {
+          const time = new Date(value);
+          return Number.isNaN(time.getTime()) ? "" : time.toLocaleString("zh-CN", { hour12: false });
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text != null) node.textContent = text;
+          return node;
+        }
+
+        function render(payload) {
+          page = payload.page;
+          $("title").textContent = payload.fallback ? "全站热门" : "关注动态";
+          $("hint").textContent = payload.fallback
+            ? "你还没有关注任何人，先看看全站热门；去论坛点作者名可以进入主页关注。"
+            : "来自你关注的 " + payload.followingCount + " 位用户和你自己的帖子。";
+
+          const box = $("items");
+          box.textContent = "";
+          for (const item of payload.items) {
+            const row = el("div", "thread");
+            const link = el("a", "title", item.title);
+            link.href = "/forum/thread/" + encodeURIComponent(item.id);
+            row.appendChild(link);
+            const author = el("a", null, item.authorName);
+            author.href = "/u/" + encodeURIComponent(item.authorId);
+            const meta = el("div", "meta");
+            meta.appendChild(author);
+            meta.appendChild(document.createTextNode(" · " + formatTime(item.createdAt) + " · " + item.replyCount + " 回复 · " + item.likeCount + " 赞"));
+            row.appendChild(meta);
+            row.appendChild(el("p", null, item.excerpt));
+            box.appendChild(row);
+          }
+
+          $("empty").classList.toggle("hidden", payload.items.length > 0);
+          $("page-info").textContent = "第 " + payload.page + " / " + payload.totalPages + " 页";
+          $("prev").disabled = payload.page <= 1;
+          $("next").disabled = payload.page >= payload.totalPages;
+        }
+
+        async function load() {
+          try {
+            const response = await fetch("/api/feed?page=" + page, { headers: { accept: "application/json" } });
+            if (response.status === 401) {
+              window.location.href = "/login?next=/feed";
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) throw new Error(payload.error || "动态加载失败");
+            render(payload);
+          } catch (error) {
+            setMessage(error.message, "error");
+          }
+        }
+
+        async function refreshAuth() {
+          try {
+            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error("anonymous");
+            const me = (await response.json()).user;
+            $("who").textContent = me.name;
+          } catch {
+            window.location.href = "/login?next=/feed";
+          }
+        }
+
+        $("prev").addEventListener("click", () => {
+          if (page > 1) {
+            page -= 1;
+            load();
+          }
+        });
+        $("next").addEventListener("click", () => {
+          page += 1;
+          load();
+        });
+        $("nav-logout").addEventListener("click", async () => {
+          await fetch("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+          window.location.href = "/";
+        });
+
+        refreshAuth().then(load);
+      })();
+    </script>
+  <script src="/assets/notify.js" defer></script>
+  </body>
+</html>

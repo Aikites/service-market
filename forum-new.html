@@ -13,6 +13,12 @@
       .shell { max-width: 760px; margin: 0 auto; padding: 26px 18px 56px; }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
       .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+        .nav a, .nav button { padding: 7px 10px; font-size: 12px; }
+      }
       .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
       .nav a.active { border-color: var(--accent); color: var(--accent); }
       .hidden { display: none !important; }
@@ -31,6 +37,10 @@
       button { padding: 11px 16px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121d; font: inherit; font-weight: 700; cursor: pointer; }
       button:disabled { opacity: 0.55; cursor: not-allowed; }
       .hint { color: var(--muted); font-size: 12px; }
+      .thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+      .thumbs figure { position: relative; margin: 0; }
+      .thumbs img { width: 96px; height: 96px; object-fit: cover; border: 1px solid var(--line); border-radius: 8px; display: block; }
+      .thumbs button { position: absolute; top: 2px; right: 2px; padding: 1px 6px; border-radius: 6px; background: rgba(8, 13, 26, 0.85); color: var(--bad); font-size: 12px; }
       .message { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: var(--muted); }
       .message[data-kind="error"] { color: var(--bad); }
       .message[data-kind="ok"] { color: var(--good); }
@@ -70,6 +80,12 @@
             正文
             <textarea id="content" maxlength="5000" placeholder="10–5000 个字符"></textarea>
           </label>
+          <label>
+            附图（可选，最多 3 张）
+            <input id="images" type="file" accept="image/*" multiple />
+          </label>
+          <div class="thumbs" id="thumbs"></div>
+          <p class="hint" id="upload-hint"></p>
           <div>
             <button id="submit" type="submit">发布</button>
             <span class="hint">发布后可自行删除（软删除，不物理删除）。</span>
@@ -145,8 +161,97 @@
           window.location.reload();
         });
 
+        // ---------- 附图（B2-6）：前端先压到 1600px / JPEG 0.85 再上传 ----------
+
+        let uploaded = [];
+        let uploading = false;
+
+        function renderThumbs() {
+          const box = $("thumbs");
+          box.textContent = "";
+          uploaded.forEach((url, index) => {
+            const figure = document.createElement("figure");
+            const img = document.createElement("img");
+            img.src = url;
+            img.alt = "附图 " + (index + 1);
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.textContent = "×";
+            remove.addEventListener("click", () => {
+              uploaded = uploaded.filter((item) => item !== url);
+              renderThumbs();
+            });
+            figure.appendChild(img);
+            figure.appendChild(remove);
+            box.appendChild(figure);
+          });
+        }
+
+        function compressImage(file) {
+          return new Promise((resolve, reject) => {
+            const image = new Image();
+            const objectUrl = URL.createObjectURL(file);
+            image.onload = () => {
+              URL.revokeObjectURL(objectUrl);
+              const max = 1600;
+              const scale = Math.min(1, max / Math.max(image.width, image.height));
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.max(1, Math.round(image.width * scale));
+              canvas.height = Math.max(1, Math.round(image.height * scale));
+              canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+              resolve(canvas.toDataURL("image/jpeg", 0.85));
+            };
+            image.onerror = () => {
+              URL.revokeObjectURL(objectUrl);
+              reject(new Error("图片读取失败"));
+            };
+            image.src = objectUrl;
+          });
+        }
+
+        async function uploadFiles(files) {
+          const picked = Array.from(files || []);
+          if (!picked.length) return;
+          if (uploaded.length + picked.length > 3) {
+            $("upload-hint").textContent = "最多 3 张附图，已忽略多余文件。";
+          }
+          uploading = true;
+          $("upload-hint").textContent = "正在上传…";
+          for (const file of picked.slice(0, Math.max(0, 3 - uploaded.length))) {
+            try {
+              const dataUrl = await compressImage(file);
+              const response = await fetch("/api/uploads/image", {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ data: dataUrl.split(",")[1] }),
+              });
+              if (response.status === 401) {
+                gotoLogin();
+                return;
+              }
+              const payload = await response.json().catch(() => ({}));
+              if (!response.ok || !payload.ok) throw new Error(payload.error || "上传失败");
+              uploaded.push(payload.url);
+            } catch (error) {
+              $("upload-hint").textContent = error.message || "上传失败";
+            }
+          }
+          uploading = false;
+          $("upload-hint").textContent = uploaded.length ? "已上传 " + uploaded.length + " 张" : "";
+          renderThumbs();
+        }
+
+        $("images").addEventListener("change", (event) => {
+          uploadFiles(event.target.files);
+          event.target.value = "";
+        });
+
         $("thread-form").addEventListener("submit", async function (event) {
           event.preventDefault();
+          if (uploading) {
+            setMessage("图片还在上传，请稍等…", "error");
+            return;
+          }
           const submit = $("submit");
           submit.disabled = true;
           setMessage("", "");
@@ -158,6 +263,7 @@
                 boardSlug: $("board").value,
                 title: $("title").value,
                 content: $("content").value,
+                images: uploaded,
               }),
             });
             if (response.status === 401) {

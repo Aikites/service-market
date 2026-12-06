@@ -110,7 +110,12 @@
               setMessage(payload.error || "注册失败", "error");
               return;
             }
-            setMessage("注册成功，正在跳转…", "ok");
+            setMessage(
+              payload.verificationSent
+                ? "注册成功，验证邮件已发送，请查收。正在跳转…"
+                : "注册成功（验证邮件暂时没发出去，可稍后在页面重新发送）。正在跳转…",
+              "ok"
+            );
             window.location.href = "/";
           } catch (error) {
             setMessage("网络异常，请稍后重试。", "error");

@@ -1,23 +1,36 @@
 // src/orders/status.mjs —— 打车式抢单订单状态机。
-// OPEN -> CLAIMED -> IN_PROGRESS -> COMPLETED；OPEN/CLAIMED -> CANCELLED。
-// 只允许这 6 条边，非法流转由 assertTransition 抛错。
-
+// 正常流转：OPEN -> CLAIMED -> IN_PROGRESS -> COMPLETED；OPEN/CLAIMED/IN_PROGRESS -> CANCELLED。
+// 违约冻结：OPEN/CLAIMED/IN_PROGRESS -> BUYER_BREACH | PROVIDER_BREACH（后台判定，冻结流转）。
+// 非法流转由 assertTransition 抛错。
+//
+// IN_PROGRESS -> CANCELLED 用于「接单人中途退出」与「发单方带原因取消」，
+// 是止血死锁的受控出口，其它路径仍必须先取消再删除。
+//
 // DELETED 是软删除标记：不参与正常流转，只由发单方「删除」写入，列表默认过滤掉。
+// 违约与删除都只改状态，不物理移除数据（docs/risk-control.md §0.3）。
+
 export const ORDER_STATUSES = [
   'OPEN',
   'CLAIMED',
   'IN_PROGRESS',
   'COMPLETED',
   'CANCELLED',
+  'BUYER_BREACH',
+  'PROVIDER_BREACH',
   'DELETED',
 ];
 
+// 违约状态：冻结流转，禁止编辑/删除/评价，作为纠纷举证凭证长期保留。
+export const BREACH_STATUSES = ['BUYER_BREACH', 'PROVIDER_BREACH'];
+
 export const ORDER_TRANSITIONS = Object.freeze({
-  OPEN: ['CLAIMED', 'CANCELLED'],
-  CLAIMED: ['IN_PROGRESS', 'CANCELLED'],
-  IN_PROGRESS: ['COMPLETED'],
+  OPEN: ['CLAIMED', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'],
+  CLAIMED: ['IN_PROGRESS', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'],
+  IN_PROGRESS: ['COMPLETED', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'],
   COMPLETED: [],
   CANCELLED: [],
+  BUYER_BREACH: [],
+  PROVIDER_BREACH: [],
   DELETED: [],
 });
 
@@ -35,4 +48,8 @@ export function assertTransition(from, to) {
 
 export function isTerminal(status) {
   return ORDER_STATUSES.includes(status) && ORDER_TRANSITIONS[status].length === 0;
+}
+
+export function isBreach(status) {
+  return BREACH_STATUSES.includes(status);
 }

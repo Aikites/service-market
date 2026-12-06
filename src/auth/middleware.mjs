@@ -10,6 +10,8 @@ export function publicUser(user) {
     email: user.email,
     name: user.name,
     role: user.role,
+    // B2-7：前端据此显示「邮箱未验证」提示；不返回令牌与验证时间以外的敏感字段。
+    emailVerified: user.emailVerified === true,
     createdAt: user.createdAt,
   };
 }

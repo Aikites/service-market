@@ -5,15 +5,46 @@
 //   - 服务商先到先得：条件检查 + JSON store 串行队列，保证只有一个 provider；
 //   - 发单方不能接自己的单；未登录由 routes 层拦截；
 //   - 状态机 OPEN -> CLAIMED -> IN_PROGRESS -> COMPLETED，OPEN/CLAIMED -> CANCELLED；
-//   - 创建订单时调用 T-003 createThread 生成 demand 板块讨论帖。
+//   - 接单人可在 CLAIMED 放弃（回到 OPEN）、在 IN_PROGRESS 中途退出（转 CANCELLED 并记违约）；
+//   - 发单方可在 OPEN / CLAIMED / IN_PROGRESS 取消，进行中取消必须填原因；
+//   - 惰性超时：OPEN 超过 7 天自动关闭，CLAIMED 超过 24 小时未开始自动释放回 OPEN；
+//   - 风控（docs/risk-control.md）：发单频控 / 抢单限制 / 放弃与违约计数 / 刷量标记；
+//   - 违约订单只改状态为 BUYER_BREACH / PROVIDER_BREACH 并冻结，禁止物理删除；
+//   - 订单与论坛彻底分离：发单/改单/删单都不再读写论坛数据。
 
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
-import { createThread, deleteThread } from '../forum/service.mjs';
+import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { CATEGORIES, categoryHint, categoryLabel, inferCategory } from './categories.mjs';
-import { assertTransition } from './status.mjs';
+import {
+  assertCanClaim,
+  assertCanCreateOrder,
+  flagSuspectOrder,
+  recordBuyerCancel,
+  recordCancelForRevokeWatch,
+  recordProviderBreach,
+  recordProviderNoStart,
+  recordProviderRelease,
+} from '../risk/service.mjs';
+import { assertTransition, isBreach } from './status.mjs';
 import { mutateStore, newOrderId, readStore } from './store.mjs';
 import { assertOrderId, validateCreateOrder } from './validation.mjs';
+
+function positiveNumber(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// 超时阈值可用环境变量覆盖，测试里设小值即可验证扫单逻辑。
+const OPEN_TTL_MS = positiveNumber(process.env.ORDER_OPEN_TTL_HOURS, 168) * 60 * 60 * 1000;
+const CLAIM_TTL_MS = positiveNumber(process.env.ORDER_CLAIM_TTL_HOURS, 24) * 60 * 60 * 1000;
+const SWEEP_INTERVAL_MS = (() => {
+  const parsed = Number(process.env.ORDER_SWEEP_INTERVAL_MS);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60_000;
+})();
+const CANCEL_REASON_MAX = 200;
+
+let lastSweepAt = 0;
 
 function nowIso() {
   return new Date().toISOString();
@@ -42,6 +73,7 @@ function displayName(users, userId) {
 // 改标题/描述/地点/预算/期望时间——否则等于给接单人换了个活儿。
 function editLockReason(order) {
   if (order.status === 'DELETED') return '订单已删除，不能再修改';
+  if (isBreach(order.status)) return '订单存在违约争议，已冻结';
   if (order.status === 'CANCELLED') return '订单已取消，不能再修改';
   if (order.status === 'COMPLETED') return '订单已完成，不能再修改';
   if (order.providerId || order.status === 'CLAIMED' || order.status === 'IN_PROGRESS') {
@@ -66,10 +98,15 @@ function assertOrderEditable(order, users, userId) {
   throw new HttpError(409, lock);
 }
 
-function publicOrder(order, users) {
+// 订单对外的统一形状。
+// viewerId 传 null 表示匿名访客：此时不下发 buyerId/providerId（以及 lastProviderId），
+// 因为"用户 id + 找人"能精确定位并骚扰某个人；昵称足够展示。
+// 登录用户仍能看到 id，站内私信、信用徽章都依赖它。
+function publicOrder(order, users, { viewerId = null } = {}) {
   const lockReason = editLockReason(order);
   // 老订单没有 category 字段，按标题+描述推断，保证列表里每条都能落进某个分类。
   const category = order.category || inferCategory(order.title, order.description, order.location);
+  const anonymous = !viewerId;
   return {
     id: order.id,
     // 前端不要自己再推状态，直接看这两个字段。
@@ -78,9 +115,9 @@ function publicOrder(order, users) {
     category,
     categoryLabel: categoryLabel(category),
     categoryHint: categoryHint(category),
-    buyerId: order.buyerId,
+    buyerId: anonymous ? null : order.buyerId,
     buyerName: displayName(users, order.buyerId),
-    providerId: order.providerId || null,
+    providerId: anonymous ? null : order.providerId || null,
     providerName: displayName(users, order.providerId),
     title: order.title,
     description: order.description,
@@ -88,13 +125,32 @@ function publicOrder(order, users) {
     priceCents: order.priceCents,
     scheduledAt: order.scheduledAt || null,
     status: order.status,
-    threadId: order.threadId || null,
     createdAt: order.createdAt,
     claimedAt: order.claimedAt || null,
     startedAt: order.startedAt || null,
     completedAt: order.completedAt || null,
     cancelledAt: order.cancelledAt || null,
     cancelReason: order.cancelReason || null,
+    cancelledBy: order.cancelledBy || null,
+    releaseCount: order.releaseCount || 0,
+    releasedAt: order.releasedAt || null,
+    releaseReason: order.releaseReason || null,
+    providerAbandoned: order.providerAbandoned === true,
+    buyerCancelledInProgress: order.buyerCancelledInProgress === true,
+    autoClosed: order.autoClosed === true,
+    autoReleased: order.autoReleased === true,
+    // 违约冻结与刷量标记（docs/risk-control.md §4.4 / §2.2）
+    frozen: isBreach(order.status),
+    buyerBreach: order.status === 'BUYER_BREACH' || order.buyerBreach === true,
+    providerBreach: order.status === 'PROVIDER_BREACH' || order.providerBreach === true,
+    breachAt: order.breachAt || null,
+    breachNote: order.breachNote || null,
+    suspectedFake: order.suspectFast === true,
+    // 上一任接单人：放弃/被释放后仍然保留，发单方能看到"谁接过又走了"。
+    lastProviderId: anonymous ? null : order.lastProviderId || null,
+    lastProviderName: displayName(users, order.lastProviderId),
+    providerBanned: order.providerBanned === true,
+    bannedBuyer: order.bannedBuyer === true,
     updatedAt: order.updatedAt || null,
     deletedAt: order.deletedAt || null,
   };
@@ -168,10 +224,98 @@ function scopeOrders({ status = 'OPEN', buyerId = null, providerId = null }) {
     .filter((order) => (providerId ? order.providerId === providerId : true));
 }
 
-export async function listOrders({ status = 'OPEN', buyerId = null, providerId = null } = {}) {
+// 惰性扫单：不做定时器，在每次读写订单前按 60 秒节流检查一次。
+// 这样单实例、无后台任务也能让过期订单自动消失；重启后第一次访问就会扫。
+export async function sweepExpiredOrders({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastSweepAt < SWEEP_INTERVAL_MS) {
+    return { changed: 0, closed: 0, released: 0, noStart: 0 };
+  }
+
+  const snapshot = readStore().orders;
+  const expiredOpen = (order) => {
+    if (order.status !== 'OPEN' || order.providerId) return false;
+    const created = Date.parse(order.createdAt);
+    return Number.isFinite(created) && now - created >= OPEN_TTL_MS;
+  };
+  const expiredClaim = (order) => {
+    if (order.status !== 'CLAIMED' || !order.providerId) return false;
+    const claimed = Date.parse(order.claimedAt || order.updatedAt || order.createdAt);
+    return Number.isFinite(claimed) && now - claimed >= CLAIM_TTL_MS;
+  };
+  if (!snapshot.some((order) => expiredOpen(order) || expiredClaim(order))) {
+    lastSweepAt = now;
+    return { changed: 0, closed: 0, released: 0, noStart: 0 };
+  }
+
+  lastSweepAt = now;
+  const result = await mutateStore((store) => {
+    let closed = 0;
+    let released = 0;
+    const at = nowIso();
+    // 待记账的「接单后超时未开始」：不能在 mutator 里写风控库，
+    // 否则订单写队列会等风控写队列，反过来又等订单锁（两道锁互等）。
+    const noStart = [];
+
+    for (const order of store.orders) {
+      if (expiredOpen(order)) {
+        order.status = 'CANCELLED';
+        order.cancelledAt = at;
+        order.cancelledBy = 'SYSTEM';
+        order.cancelReason = '超时未接单，系统自动关闭';
+        order.autoClosed = true;
+        order.updatedAt = at;
+        closed += 1;
+        continue;
+      }
+      if (expiredClaim(order)) {
+        const previousProvider = order.providerId;
+        const previousClaimedAt = order.claimedAt;
+        // 释放时保留 lastProviderId，方便发单方知道上一个接单人是谁。
+        order.lastProviderId = previousProvider;
+        order.providerId = null;
+        order.status = 'OPEN';
+        order.claimedAt = null;
+        order.releaseCount = (order.releaseCount || 0) + 1;
+        order.releasedAt = at;
+        order.autoReleased = true;
+        order.autoReleasedAt = at;
+        order.updatedAt = at;
+        // noStartRecordedAt 记录「哪一次抢单已经记过账」：同一张单被不同人反复接走时，
+        // 每次超时都要各记一次，只按订单打一个布尔标记会把后来的人漏掉。
+        if (previousProvider && order.noStartRecordedAt !== previousClaimedAt) {
+          order.noStartRecordedAt = previousClaimedAt;
+          noStart.push({ orderId: order.id, userId: previousProvider, claimedAt: previousClaimedAt });
+        }
+        released += 1;
+      }
+    }
+
+    return { changed: closed + released, closed, released, noStart };
+  });
+
+  // §3.7 记账放在写锁之外逐个做：风控写失败不影响「已经放回大厅」这个事实，只记服务端日志。
+  for (const item of result.noStart) {
+    try {
+      await recordProviderNoStart({ userId: item.userId, orderId: item.orderId, claimedAt: item.claimedAt });
+    } catch (error) {
+      console.error('[orders] 自动释放记账失败:', error && error.message ? error.message : error);
+    }
+  }
+
+  return {
+    changed: result.changed,
+    closed: result.closed,
+    released: result.released,
+    noStart: result.noStart.length,
+  };
+}
+
+export async function listOrders({ status = 'OPEN', buyerId = null, providerId = null, viewerId = null } = {}) {
+  await sweepExpiredOrders();
   const users = userDirectory();
   return sortOrders(scopeOrders({ status, buyerId, providerId }), 'latest').map((order) =>
-    publicOrder(order, users)
+    publicOrder(order, users, { viewerId })
   );
 }
 
@@ -187,7 +331,9 @@ export async function searchOrders({
   sort = 'latest',
   limit = DEFAULT_LIMIT,
   offset = 0,
+  viewerId = null,
 } = {}) {
+  await sweepExpiredOrders();
   const users = userDirectory();
   const needle = String(q || '').trim().slice(0, 60).toLowerCase();
 
@@ -208,7 +354,7 @@ export async function searchOrders({
   const page = sorted.slice(safeOffset, safeOffset + safeLimit);
 
   return {
-    orders: page.map((order) => publicOrder(order, users)),
+    orders: page.map((order) => publicOrder(order, users, { viewerId })),
     total: sorted.length,
     limit: safeLimit,
     offset: safeOffset,
@@ -223,71 +369,81 @@ export async function searchOrders({
 
 // 「我的订单」：按身份只取自己相关的单，已删除的一律不返回。
 // role = 'buyer'（我发布的）/ 'provider'（我接的）。
+// 我接的单里也包含「我放弃/被释放」的历史单（providerId 已清空但 lastProviderId 是我），
+// 否则放弃接单的人在列表里凭空消失，连自己做过什么都查不到。
 export async function listMyOrders({ userId, role = 'buyer' } = {}) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
   const users = userDirectory();
   return readStore()
     .orders.filter((order) => order.status !== 'DELETED')
-    .filter((order) => (role === 'provider' ? order.providerId === userId : order.buyerId === userId))
+    .filter((order) =>
+      role === 'provider'
+        ? order.providerId === userId || order.lastProviderId === userId
+        : order.buyerId === userId
+    )
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    .map((order) => publicOrder(order, users));
+    .map((order) => ({
+      ...publicOrder(order, users, { viewerId: userId }),
+      relation:
+        role === 'provider'
+          ? order.providerId === userId
+            ? 'ACTIVE'
+            : 'RELEASED'
+          : 'OWNER',
+    }));
 }
 
-export async function getOrder({ orderId }) {
+// includeDeleted 只给管理端用：用户侧看不到已删除订单，后台要能看到完整留档（§0.3）。
+export async function getOrder({ orderId, viewerId = null, includeDeleted = false }) {
   const id = assertOrderId(orderId);
+  await sweepExpiredOrders();
   const order = findOrder(readStore(), id);
-  if (order.status === 'DELETED') throw new HttpError(404, '订单不存在');
-  return publicOrder(order, userDirectory());
+  if (order.status === 'DELETED' && !includeDeleted) throw new HttpError(404, '订单不存在');
+  return publicOrder(order, userDirectory(), { viewerId });
 }
 
 export async function createOrder({ buyerId, body }) {
   if (typeof buyerId !== 'string' || !buyerId) throw new HttpError(401, '未登录');
   const data = validateCreateOrder(body);
+  await sweepExpiredOrders();
   // 没选分类就按标题/描述推断，保证每条订单都能被分类筛选到。
   const category = data.category || inferCategory(data.title, data.description, data.location);
   const id = newOrderId();
   const now = nowIso();
 
-  // 先建讨论帖：refId 用订单 id，T-003 的 createThread 会校验标题/正文。
-  const discussionTitle = `订单讨论：${Array.from(data.title).slice(0, 60).join('')}`;
-  const thread = await createThread({
-    boardSlug: 'demand',
-    title: discussionTitle,
-    content: `${data.description}\n分类：${categoryLabel(category)}\n地点：${data.location}\n预算：¥${(data.priceCents / 100).toFixed(2)}`,
-    authorId: buyerId,
-    refType: 'ORDER',
-    refId: id,
-  });
-
-  const order = {
-    id,
-    buyerId,
-    providerId: null,
-    category,
-    title: data.title,
-    description: data.description,
-    location: data.location,
-    priceCents: data.priceCents,
-    scheduledAt: data.scheduledAt,
-    status: 'OPEN',
-    threadId: thread.id,
-    createdAt: now,
-    claimedAt: null,
-    startedAt: null,
-    completedAt: null,
-    cancelledAt: null,
-    cancelReason: null,
-  };
-
   return mutateStore((store) => {
+    // §1 发单频控：检查与落盘在同一把写锁内，并发提交也绕不过去。
+    // 命中时抛 429（带 retryAfter 与当前额度），不会写入任何数据。
+    assertCanCreateOrder(buyerId, { orders: store.orders });
+
+    const order = {
+      id,
+      buyerId,
+      providerId: null,
+      category,
+      title: data.title,
+      description: data.description,
+      location: data.location,
+      priceCents: data.priceCents,
+      scheduledAt: data.scheduledAt,
+      status: 'OPEN',
+      createdAt: now,
+      claimedAt: null,
+      startedAt: null,
+      completedAt: null,
+      cancelledAt: null,
+      cancelReason: null,
+    };
     store.orders.push(order);
-    return publicOrder(order, userDirectory());
+    return publicOrder(order, userDirectory(), { viewerId: buyerId });
   });
 }
 
 export async function claimOrder({ orderId, userId }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
 
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
@@ -295,18 +451,42 @@ export async function claimOrder({ orderId, userId }) {
     if (order.status !== 'OPEN' || order.providerId) {
       throw new HttpError(409, '订单已被别人接走');
     }
+    // §3.6 / §3 / §5：接单额度、接单限制、拉黑拦截都在写锁内判，顺序为额度 → 限制 → 拉黑。
+    // orders 传写队列里同一份数据，并发抢单也绕不过额度。
+    assertCanClaim({ buyerId: order.buyerId, providerId: userId, orders: store.orders });
+    const at = nowIso();
     order.providerId = userId;
     order.status = 'CLAIMED';
-    order.claimedAt = nowIso();
+    order.claimedAt = at;
+    // 抢单流水：放弃/被释放后仍然保留，用于「当日接单次数」与「同一单被多次接走」的统计。
+    const events = Array.isArray(order.claims) ? order.claims : [];
+    order.claims = events.concat({ providerId: userId, at }).slice(-30);
     return order;
   });
 
-  return publicOrder(updated, userDirectory());
+  // B1-5：接单成功是发单方最该被提醒的事件——否则只能自己刷页面。
+  // 通知写失败只记服务端日志，接单本身已经落盘，不能因为通知失败回滚。
+  try {
+    await notify({
+      userId: updated.buyerId,
+      type: NOTIFY_TYPE.ORDER_CLAIMED,
+      title: '订单已被接单',
+      body: `「${updated.title}」被 ${displayName(userDirectory(), userId)} 接单`,
+      link: `/orders/${updated.id}`,
+      mergeKey: updated.id,
+      meta: { orderId: updated.id },
+    });
+  } catch (error) {
+    console.error('[orders] 接单通知写入失败:', error && error.message ? error.message : error);
+  }
+
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
 }
 
 async function transition({ orderId, userId, from, to, actor, action }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
 
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
@@ -325,11 +505,11 @@ async function transition({ orderId, userId, from, to, actor, action }) {
     return order;
   });
 
-  return publicOrder(updated, userDirectory());
+  return updated;
 }
 
-export function startOrder({ orderId, userId }) {
-  return transition({
+export async function startOrder({ orderId, userId }) {
+  const order = await transition({
     orderId,
     userId,
     from: 'CLAIMED',
@@ -337,10 +517,13 @@ export function startOrder({ orderId, userId }) {
     actor: 'provider',
     action: '开始服务',
   });
+  return publicOrder(order, userDirectory(), { viewerId: userId });
 }
 
-export function completeOrder({ orderId, userId }) {
-  return transition({
+// 完成订单后触发 §2.2 刷量判定：履约时长明显低于品类均值时打标记推后台复核。
+// 标记失败不能影响「确认完成」本身，因此只记日志、不回滚状态。
+export async function completeOrder({ orderId, userId }) {
+  const order = await transition({
     orderId,
     userId,
     from: 'IN_PROGRESS',
@@ -348,27 +531,141 @@ export function completeOrder({ orderId, userId }) {
     actor: 'buyer',
     action: '确认完成',
   });
+  try {
+    await flagSuspectOrder({ order, orders: readStore().orders });
+  } catch (error) {
+    console.error('[orders] 刷量标记失败:', error && error.message ? error.message : error);
+  }
+  return publicOrder(order, userDirectory(), { viewerId: userId });
 }
 
 export async function cancelOrder({ orderId, userId, reason }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
 
-  const updated = await mutateStore((store) => {
+  const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, CANCEL_REASON_MAX) : '';
+
+  const result = await mutateStore((store) => {
     const order = findOrder(store, id);
     if (order.buyerId !== userId) throw new HttpError(403, '只有发单方可以取消');
-    if (order.status !== 'OPEN' && order.status !== 'CLAIMED') {
+    if (!['OPEN', 'CLAIMED', 'IN_PROGRESS'].includes(order.status)) {
       throw new HttpError(409, '订单当前状态不能取消');
     }
+    // 已开始服务的单涉及对方已投入的工作，取消必须说明原因。
+    if (order.status === 'IN_PROGRESS' && Array.from(cleanReason).length < 2) {
+      throw new HttpError(400, '订单已开始服务，取消时必须填写原因');
+    }
+    const previousStatus = order.status;
+    const wasInProgress = previousStatus === 'IN_PROGRESS';
     assertTransition(order.status, 'CANCELLED');
     order.status = 'CANCELLED';
     order.cancelledAt = nowIso();
-    order.cancelReason = typeof reason === 'string' ? reason.trim().slice(0, 200) || null : null;
+    order.cancelledBy = 'BUYER';
+    if (wasInProgress) order.buyerCancelledInProgress = true;
+    order.cancelReason = cleanReason || null;
     order.updatedAt = order.cancelledAt;
-    return order;
+    return { order, previousStatus };
+  });
+  const updated = result.order;
+
+  // §1.4 秒建秒撤预警：10 分钟内撤单达到阈值时临时限制发单 15 分钟。
+  try {
+    await recordCancelForRevokeWatch(userId, { order: updated });
+  } catch (error) {
+    console.error('[orders] 撤销预警记账失败:', error && error.message ? error.message : error);
+  }
+
+  // §4.7 已接单后取消：只对 CLAIMED / IN_PROGRESS 留痕，OPEN 取消不罚。
+  // 记账失败不影响取消结果（订单状态已落地）。
+  if (result.previousStatus !== 'OPEN') {
+    try {
+      await recordBuyerCancel({
+        userId,
+        orderId: id,
+        inProgress: result.previousStatus === 'IN_PROGRESS',
+      });
+    } catch (error) {
+      console.error('[orders] 取消记账失败:', error && error.message ? error.message : error);
+    }
+  }
+
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
+}
+
+// 接单人放弃/退出：
+//   CLAIMED     -> 释放回 OPEN，其他人可继续接；
+//   IN_PROGRESS -> 转 CANCELLED 并记一次违约（providerAbandoned），发单方可重发。
+// 非自身原因的放弃理由码：计入「待复核」，管理员确认后才计入惩罚（§3.1 / §0.4）。
+export const EXEMPT_RELEASE_REASONS = ['BUYER_NO_SHOW', 'DESCRIPTION_MISMATCH', 'MUTUAL_CANCEL'];
+
+export async function releaseOrder({ orderId, userId, reason, reasonCode = null }) {
+  const id = assertOrderId(orderId);
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
+
+  const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, CANCEL_REASON_MAX) : '';
+  const code = typeof reasonCode === 'string' ? reasonCode.trim().toUpperCase() : '';
+  const exempt = EXEMPT_RELEASE_REASONS.includes(code)? true : false;
+
+  const result = await mutateStore((store) => {
+    const order = findOrder(store, id);
+    if (order.status === 'DELETED') throw new HttpError(404, '订单不存在');
+    if (!order.providerId || order.providerId !== userId) {
+      throw new HttpError(403, '只有接单人可以放弃该订单');
+    }
+
+    const at = nowIso();
+    if (order.status === 'CLAIMED') {
+      order.lastProviderId = order.providerId;
+      order.providerId = null;
+      order.status = 'OPEN';
+      order.claimedAt = null;
+      order.releaseCount = (order.releaseCount || 0) + 1;
+      order.releasedAt = at;
+      order.releaseReason = cleanReason || null;
+      order.releaseReasonCode = code || null;
+      order.updatedAt = at;
+      return { order, phase: 'RELEASE' };
+    }
+
+    if (order.status === 'IN_PROGRESS') {
+      if (Array.from(cleanReason).length < 2) {
+        throw new HttpError(400, '订单已开始服务，退出时必须填写原因');
+      }
+      order.status = 'CANCELLED';
+      order.cancelledAt = at;
+      order.cancelledBy = 'PROVIDER';
+      order.cancelReason = `接单人中途退出：${cleanReason}`;
+      order.providerAbandoned = true;
+      order.releaseCount = (order.releaseCount || 0) + 1;
+      order.releasedAt = at;
+      order.releaseReasonCode = code || null;
+      order.updatedAt = at;
+      return { order, phase: 'ABANDON' };
+    }
+
+    throw new HttpError(409, '订单当前状态不能放弃');
   });
 
-  return publicOrder(updated, userDirectory());
+  // §3 / §4.6 记账：CLAIMED 放弃计入「主动放弃」；IN_PROGRESS 退出计入「跑路违约」。
+  // 风控写入失败不让本次放弃失败（订单状态已落地），只记服务端日志。
+  try {
+    if (result.phase === 'RELEASE') {
+      await recordProviderRelease({
+        userId,
+        orderId: id,
+        reason: cleanReason || code || null,
+        exempt,
+      });
+    } else {
+      await recordProviderBreach({ userId, orderId: id, note: cleanReason || null });
+    }
+  } catch (error) {
+    console.error('[orders] 放弃记账失败:', error && error.message ? error.message : error);
+  }
+
+  return publicOrder(result.order, userDirectory(), { viewerId: userId });
 }
 
 // 编辑订单：只有发单方本人、且订单还没被接走（OPEN 且无 providerId）时才能改。
@@ -376,6 +673,7 @@ export async function cancelOrder({ orderId, userId, reason }) {
 export async function updateOrder({ orderId, userId, body }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
   const source = body && typeof body === 'object' ? body : {};
 
   const updated = await mutateStore((store) => {
@@ -404,7 +702,71 @@ export async function updateOrder({ orderId, userId, body }) {
     return order;
   });
 
-  return publicOrder(updated, userDirectory());
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
+}
+
+// 封禁时清理存量订单：
+//   - 他发布的 OPEN/CLAIMED/IN_PROGRESS 单直接关闭（账号回不来，单不该继续挂着）；
+//   - 他接的 CLAIMED 单释放回大厅，别人还能接；
+//   - 他接的 IN_PROGRESS 单转已取消并记违约，发单方可以重发。
+export async function cancelOrdersOfUser({ userId, reason } = {}) {
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  const note = typeof reason === 'string' && reason.trim()
+    ? reason.trim().slice(0, CANCEL_REASON_MAX)
+    : '账号被封禁，系统自动处理';
+
+  return mutateStore((store) => {
+    const at = nowIso();
+    let closed = 0;
+    let released = 0;
+    let abandoned = 0;
+
+    for (const order of store.orders) {
+      const asBuyer = order.buyerId === userId;
+      const asProvider = order.providerId === userId;
+      if (!asBuyer && !asProvider) continue;
+
+      if (asBuyer && ['OPEN', 'CLAIMED', 'IN_PROGRESS'].includes(order.status)) {
+        order.status = 'CANCELLED';
+        order.cancelledAt = at;
+        order.cancelledBy = 'SYSTEM';
+        order.cancelReason = `发单方账号被封禁：${note}`;
+        order.bannedBuyer = true;
+        order.updatedAt = at;
+        closed += 1;
+        continue;
+      }
+
+      if (asProvider && order.status === 'CLAIMED') {
+        order.lastProviderId = order.providerId;
+        order.providerId = null;
+        order.status = 'OPEN';
+        order.claimedAt = null;
+        order.releaseCount = (order.releaseCount || 0) + 1;
+        order.releasedAt = at;
+        order.releaseReason = `接单人账号被封禁：${note}`;
+        order.providerBanned = true;
+        order.updatedAt = at;
+        released += 1;
+        continue;
+      }
+
+      if (asProvider && order.status === 'IN_PROGRESS') {
+        order.status = 'CANCELLED';
+        order.cancelledAt = at;
+        order.cancelledBy = 'PROVIDER';
+        order.cancelReason = `接单人账号被封禁，服务中止：${note}`;
+        order.providerAbandoned = true;
+        order.releaseCount = (order.releaseCount || 0) + 1;
+        order.releasedAt = at;
+        order.providerBanned = true;
+        order.updatedAt = at;
+        abandoned += 1;
+      }
+    }
+
+    return { closed, released, abandoned };
+  });
 }
 
 // 删除订单：只有发单方本人，且只能删 OPEN / 已取消的单。
@@ -412,11 +774,14 @@ export async function updateOrder({ orderId, userId, body }) {
 export async function deleteOrder({ orderId, userId }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
 
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
     if (order.status === 'DELETED') throw new HttpError(404, '订单不存在');
     if (order.buyerId !== userId) throw new HttpError(403, '只能删除自己发布的订单');
+    // 违约单是纠纷举证凭证：只冻结、不允许删除（§0.3）。
+    if (isBreach(order.status)) throw new HttpError(409, '订单存在违约争议，不能删除');
     if (order.status !== 'OPEN' && order.status !== 'CANCELLED') {
       throw new HttpError(409, '该订单当前不能删除，请先取消');
     }
@@ -428,14 +793,45 @@ export async function deleteOrder({ orderId, userId }) {
     return order;
   });
 
-  // 顺带把订单讨论帖一起软删除（作者就是发单方），避免订单删了帖子还挂着内容。
-  if (updated.threadId) {
-    try {
-      await deleteThread({ threadId: updated.threadId, userId });
-    } catch {
-      /* 帖子已被删或不存在时不影响订单删除结果 */
-    }
-  }
-
   return { orderId: updated.id, deleted: true };
+}
+
+// 后台判定违约（§4.1 / §4.4）：只改状态并冻结流转，不删任何数据。
+// 责任方由 responsibility 指定：BUYER = 发单方违约，PROVIDER = 接单方违约（跑路 / 拒不交付）。
+export async function markOrderBreach({ orderId, responsibility, adminId = null, note = null }) {
+  const id = assertOrderId(orderId);
+  const who = String(responsibility || '').toUpperCase();
+  if (who !== 'BUYER' && who !== 'PROVIDER') {
+    throw new HttpError(400, 'responsibility 只能是 BUYER 或 PROVIDER');
+  }
+  const target = who === 'BUYER' ? 'BUYER_BREACH' : 'PROVIDER_BREACH';
+  const cleanNote = typeof note === 'string' ? note.trim().slice(0, CANCEL_REASON_MAX) : '';
+
+  const updated = await mutateStore((store) => {
+    const order = findOrder(store, id);
+    if (order.status === 'DELETED') throw new HttpError(404, '订单不存在');
+    if (isBreach(order.status)) throw new HttpError(409, '该订单已标记违约');
+    if (who === 'PROVIDER' && !order.providerId) {
+      throw new HttpError(409, '这笔订单还没有接单人，不能判定接单方违约');
+    }
+    assertTransition(order.status, target);
+
+    const at = nowIso();
+    order.status = target;
+    order.breachAt = at;
+    order.breachBy = adminId;
+    order.breachNote = cleanNote || null;
+    order.breachResponsibility = who;
+    if (who === 'BUYER') order.buyerBreach = true;
+    else order.providerBreach = true;
+    order.frozen = true;
+    order.updatedAt = at;
+    return order;
+  });
+
+  return {
+    order: publicOrder(updated, userDirectory(), { viewerId: adminId }),
+    responsibility: who,
+    targetUserId: who === 'BUYER' ? updated.buyerId : updated.providerId,
+  };
 }

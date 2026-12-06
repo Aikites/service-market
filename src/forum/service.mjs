@@ -5,19 +5,30 @@
 //   - 登录写：发帖、回复、点赞、作者删除由 routes 层用 requireUser 把关；
 //   - 只返回 status=PUBLISHED 的帖子和回复，软删除后不可见；
 //   - 帖子列表 pinned desc → createdAt desc；回复 createdAt asc；
-//   - 点赞按 (threadId,userId) 唯一，第二次调用取消；
-//   - createThread 额外接受 refType/refId，供 T-004 创建订单讨论帖复用。
+//   - 点赞按 (threadId,userId) 唯一，第二次调用取消；不能给自己点赞；
+//   - 发帖/回复/点赞按用户限流（见 src/forum/ratelimit.mjs）；
+//   - 帖子可由他人举报，举报落在统一的 data/reports.json；
+//   - 论坛与订单互不写入：refType/refId 只是可选的展示标签，不再由订单服务自动建帖。
 
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
+import { assertClean } from '../moderation/sensitive.mjs';
+import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
+import { createReport } from '../reports/service.mjs';
+import { imageExists } from '../uploads/service.mjs';
+import { likeLimiter, postLimiter, replyLimiter } from './ratelimit.mjs';
 import { THREAD_STATUS, ensureStore, mutateStore, newId, readStore } from './store.mjs';
 import {
+  EDIT_WINDOW_MS,
+  MAX_IMAGES,
   PAGE_SIZE,
   assertBoardSlug,
   assertContent,
   assertRef,
   assertTitle,
+  canEditAt,
   clampPage,
+  normalizeImages,
   parsePage,
   parsePageSize,
 } from './validation.mjs';
@@ -94,6 +105,7 @@ function contextFor(store, viewerId) {
     users: userDirectory(),
     counts: countIndex(store),
     liked: likedSet(store, viewerId),
+    viewerId: viewerId || null,
   };
 }
 
@@ -109,12 +121,45 @@ function toSummary(thread, ctx) {
     pinned: thread.pinned,
     refType: thread.refType,
     refId: thread.refId,
+    images: thread.images || [],
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
+    edited: (thread.editCount || 0) > 0,
+    editedAt: thread.editedAt || null,
+    editCount: thread.editCount || 0,
+    canEdit: Boolean(ctx.viewerId) && ctx.viewerId === thread.authorId && canEditAt(thread.createdAt),
     replyCount: ctx.counts.replies.get(thread.id) || 0,
     likeCount: ctx.counts.likes.get(thread.id) || 0,
     liked: ctx.liked.has(thread.id),
   };
+}
+
+// 回复的公开形状（详情页与编辑接口共用，避免两处字段漂移）。
+function toReply(reply, ctx) {
+  return {
+    id: reply.id,
+    threadId: reply.threadId,
+    authorId: reply.authorId,
+    authorName: authorNameOf(ctx.users, reply.authorId),
+    content: reply.content,
+    status: reply.status,
+    createdAt: reply.createdAt,
+    edited: (reply.editCount || 0) > 0,
+    editedAt: reply.editedAt || null,
+    editCount: reply.editCount || 0,
+    canEdit: Boolean(ctx.viewerId) && ctx.viewerId === reply.authorId && canEditAt(reply.createdAt),
+  };
+}
+
+function assertEditWindow(createdAt) {
+  if (canEditAt(createdAt)) return;
+  if (EDIT_WINDOW_MS <= 0) throw new HttpError(409, '编辑功能已关闭');
+  // 窗口可能被配成小数分钟（测试用），按秒显示，避免 Math.round 后变成「0 分钟」。
+  const span =
+    EDIT_WINDOW_MS < 60000
+      ? `${Math.max(1, Math.round(EDIT_WINDOW_MS / 1000))} 秒`
+      : `${Math.round(EDIT_WINDOW_MS / 60000)} 分钟`;
+  throw new HttpError(409, `已超过 ${span}编辑窗口，无法修改`);
 }
 
 function findPublishedThread(store, threadId) {
@@ -162,6 +207,7 @@ export async function listThreads({
   page = 1,
   pageSize = PAGE_SIZE,
   viewerId = null,
+  q = '',
 } = {}) {
   await ensureStore();
   const store = readStore();
@@ -169,11 +215,19 @@ export async function listThreads({
   if (slug && !store.boards.some((board) => board.slug === slug)) {
     throw new HttpError(404, '板块不存在');
   }
+  // 关键词只在标题和正文里找，不做分词：校园站的数据量用 includes 足够，行为也可预期。
+  const keyword = String(q || '').trim().slice(0, 60).toLowerCase();
 
   const ctx = contextFor(store, viewerId);
   const published = store.threads
     .filter((thread) => thread.status === THREAD_STATUS.PUBLISHED)
     .filter((thread) => !slug || thread.boardSlug === slug)
+    .filter(
+      (thread) =>
+        !keyword ||
+        String(thread.title || '').toLowerCase().includes(keyword) ||
+        String(thread.content || '').toLowerCase().includes(keyword)
+    )
     .sort(compareThreads);
 
   const size = parsePageSize(pageSize);
@@ -184,6 +238,7 @@ export async function listThreads({
 
   return {
     boardSlug: slug,
+    q: keyword,
     page: current,
     pageSize: size,
     total,
@@ -218,24 +273,26 @@ export async function getThread({ threadId, page = 1, pageSize = PAGE_SIZE, view
       pageSize: size,
       total: replies.length,
       totalPages,
-      items: replies.slice(start, start + size).map((reply) => ({
-        id: reply.id,
-        threadId: reply.threadId,
-        authorId: reply.authorId,
-        authorName: authorNameOf(ctx.users, reply.authorId),
-        content: reply.content,
-        createdAt: reply.createdAt,
-      })),
+      items: replies.slice(start, start + size).map((reply) => toReply(reply, ctx)),
     },
   };
 }
 
 // 供 routes 与 T-004 共用：创建帖子（含订单/需求关联）。
+// 附图必须真实存在：只校验格式不够，否则可以伪造 /uploads/xxx.jpg 的死链。
+function checkImages(images) {
+  if (images.length > 0 && !images.every((url) => imageExists(url))) {
+    throw new HttpError(400, '附图不存在，请重新上传');
+  }
+  return images;
+}
+
 export async function createThread({
   boardSlug,
   title,
   content,
   authorId,
+  images,
   refType = null,
   refId = null,
   pinned = false,
@@ -243,7 +300,11 @@ export async function createThread({
   const author = requireActor(authorId);
   const cleanTitle = assertTitle(title);
   const cleanContent = assertContent(content);
+  assertClean(`${cleanTitle}\n${cleanContent}`, '标题或正文');
+  const cleanImages = checkImages(normalizeImages(images));
   const ref = assertRef(refType, refId);
+  // 频控放在校验之后：非法请求不占配额。
+  postLimiter.assertAllowed(author);
   await ensureStore();
 
   return mutateStore((store) => {
@@ -259,6 +320,7 @@ export async function createThread({
       pinned: pinned === true,
       refType: ref.refType,
       refId: ref.refId,
+      images: cleanImages,
       createdAt: now,
       updatedAt: now,
     };
@@ -276,12 +338,16 @@ export async function createThread({
 export async function createReply({ threadId, authorId, content } = {}) {
   const author = requireActor(authorId);
   const cleanContent = assertContent(content, '回复', 1, 2000);
+  assertClean(cleanContent, '回复内容');
+  replyLimiter.assertAllowed(author);
   await ensureStore();
 
-  return mutateStore((store) => {
+  // 通知需要「楼主 + 标题」，在写锁内顺手取出来（避免写锁外再读一遍论坛数据）。
+  let target = null;
+  const reply = await mutateStore((store) => {
     const thread = findPublishedThread(store, threadId);
     const now = nowIso();
-    const reply = {
+    const created = {
       id: newId('rep'),
       threadId: thread.id,
       authorId: author,
@@ -289,28 +355,113 @@ export async function createReply({ threadId, authorId, content } = {}) {
       status: THREAD_STATUS.PUBLISHED,
       createdAt: now,
     };
-    store.replies.push(reply);
+    store.replies.push(created);
     thread.updatedAt = now;
+    target = { userId: thread.authorId, threadId: thread.id, title: thread.title };
 
     const ctx = contextFor(store, author);
     return {
-      id: reply.id,
-      threadId: reply.threadId,
-      authorId: reply.authorId,
-      authorName: authorNameOf(ctx.users, reply.authorId),
-      content: reply.content,
-      createdAt: reply.createdAt,
+      id: created.id,
+      threadId: created.threadId,
+      authorId: created.authorId,
+      authorName: authorNameOf(ctx.users, created.authorId),
+      content: created.content,
+      createdAt: created.createdAt,
       replyCount: ctx.counts.replies.get(thread.id) || 0,
     };
   });
+
+  // B1-5：自己的回复不提醒自己；mergeKey = threadId，同一帖连回多条只合并成一条并计数。
+  if (target && target.userId !== author) {
+    try {
+      await notify({
+        userId: target.userId,
+        type: NOTIFY_TYPE.FORUM_REPLY,
+        title: '帖子收到新回复',
+        body: `${reply.authorName} 回复了「${target.title}」：${cleanContent.slice(0, 60)}`,
+        link: `/forum/thread/${target.threadId}`,
+        mergeKey: target.threadId,
+        meta: { threadId: target.threadId, replyId: reply.id },
+      });
+    } catch (error) {
+      console.error('[forum] 回复通知写入失败:', error && error.message ? error.message : error);
+    }
+  }
+
+  return reply;
 }
 
-export async function toggleLike({ threadId, userId } = {}) {
+// B2-3 限时编辑：只有作者、只在窗口内、编辑后留痕；标题/正文都过长度与敏感词校验。
+export async function editThread({ threadId, userId, title, content, images } = {}) {
   const viewer = requireActor(userId);
   await ensureStore();
 
   return mutateStore((store) => {
     const thread = findPublishedThread(store, threadId);
+    if (thread.authorId !== viewer) throw new HttpError(403, '只有作者可以编辑自己的帖子');
+    assertEditWindow(thread.createdAt);
+    if (title === undefined && content === undefined && images === undefined) {
+      throw new HttpError(400, '没有需要修改的内容');
+    }
+
+    const nextTitle = title === undefined ? thread.title : assertTitle(title);
+    const nextContent = content === undefined ? thread.content : assertContent(content);
+    assertClean(`${nextTitle}\n${nextContent}`, '标题或正文');
+    const nextImages = images === undefined ? thread.images || [] : checkImages(normalizeImages(images));
+
+    const now = nowIso();
+    thread.title = nextTitle;
+    thread.content = nextContent;
+    thread.images = nextImages.slice(0, MAX_IMAGES);
+    thread.updatedAt = now;
+    thread.editedAt = now;
+    thread.editCount = (thread.editCount || 0) + 1;
+
+    const board = store.boards.find((item) => item.slug === thread.boardSlug) || null;
+    const ctx = contextFor(store, viewer);
+    return {
+      ...toSummary(thread, ctx),
+      content: thread.content,
+      boardName: board ? board.name : thread.boardSlug,
+    };
+  });
+}
+
+export async function editReply({ replyId, userId, content } = {}) {
+  const viewer = requireActor(userId);
+  if (content === undefined) throw new HttpError(400, '没有需要修改的内容');
+  await ensureStore();
+
+  return mutateStore((store) => {
+    const reply = store.replies.find((item) => item.id === replyId);
+    if (!reply || reply.status !== THREAD_STATUS.PUBLISHED) {
+      throw new HttpError(404, '回复不存在或已删除');
+    }
+    if (reply.authorId !== viewer) throw new HttpError(403, '只有作者可以编辑自己的回复');
+    assertEditWindow(reply.createdAt);
+
+    const nextContent = assertContent(content, '回复', 1, 2000);
+    assertClean(nextContent, '回复内容');
+
+    const now = nowIso();
+    reply.content = nextContent;
+    reply.editedAt = now;
+    reply.editCount = (reply.editCount || 0) + 1;
+
+    const ctx = contextFor(store, viewer);
+    return toReply(reply, ctx);
+  });
+}
+
+export async function toggleLike({ threadId, userId } = {}) {
+  const viewer = requireActor(userId);
+  likeLimiter.assertAllowed(viewer);
+  await ensureStore();
+
+  return mutateStore((store) => {
+    const thread = findPublishedThread(store, threadId);
+    // 自己给自己点赞会把热度刷成噪音，直接拒绝。
+    if (thread.authorId === viewer) throw new HttpError(400, '不能给自己的帖子点赞');
     const index = store.likes.findIndex(
       (like) => like.threadId === thread.id && like.userId === viewer
     );
@@ -370,5 +521,50 @@ export async function deleteThreadAsAdmin({ threadId } = {}) {
     }
 
     return { threadId: thread.id, deleted: true };
+  });
+}
+
+// 封禁时清理存量：把该作者仍公开的帖子连同回复一起软删除。
+// 只改 status，不物理删记录，解封后也能人工追溯。
+export async function hideThreadsOfAuthor({ authorId } = {}) {
+  const author = requireActor(authorId);
+  await ensureStore();
+
+  return mutateStore((store) => {
+    const now = nowIso();
+    const hidden = new Set();
+    for (const thread of store.threads) {
+      if (thread.authorId !== author || thread.status !== THREAD_STATUS.PUBLISHED) continue;
+      thread.status = THREAD_STATUS.DELETED;
+      thread.updatedAt = now;
+      thread.hiddenByBan = true;
+      hidden.add(thread.id);
+    }
+    let replies = 0;
+    for (const reply of store.replies) {
+      if (reply.status !== THREAD_STATUS.PUBLISHED) continue;
+      if (!hidden.has(reply.threadId)) continue;
+      reply.status = THREAD_STATUS.DELETED;
+      replies += 1;
+    }
+    return { threads: hidden.size, replies };
+  });
+}
+
+// 举报帖子：只能举报别人仍可见的帖子；同一人对同一帖只保留一条待处理举报。
+export async function reportThread({ threadId, userId, reason } = {}) {
+  const viewer = requireActor(userId);
+  await ensureStore();
+
+  const store = readStore();
+  const thread = findPublishedThread(store, threadId);
+  if (thread.authorId === viewer) throw new HttpError(400, '不能举报自己的帖子');
+
+  return createReport({
+    kind: 'THREAD',
+    targetId: thread.id,
+    reporterId: viewer,
+    reason,
+    context: { title: thread.title, boardSlug: thread.boardSlug },
   });
 }

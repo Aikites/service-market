@@ -11,6 +11,11 @@
       body { margin:0; min-height:100vh; color:var(--text); background:radial-gradient(900px 520px at 12% -10%, rgba(56,189,248,.14), transparent 60%), var(--bg); font:15px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
       .shell { max-width:1080px; margin:0 auto; padding:26px 20px 40px; }
       .nav { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:20px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+      }
       .nav .link { display:inline-flex; padding:8px 13px; border:1px solid var(--line); border-radius:999px; background:var(--soft); color:var(--muted); text-decoration:none; font-size:13px; }
       .nav .link.active { color:#04121d; background:linear-gradient(135deg,#67e8f9,#38bdf8); border-color:transparent; font-weight:700; }
       .nav .user { margin-left:auto; color:var(--muted); font-size:12px; }
@@ -22,6 +27,9 @@
       .panel-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:13px 15px; border-bottom:1px solid var(--line); }
       .panel-head h2 { margin:0; font-size:14px; letter-spacing:.02em; }
       .panel-head .count { color:var(--muted); font-size:12px; }
+      .thread-tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+      .thread-tools .button { padding:5px 10px; font-size:11.5px; }
+      .blocked-note { padding:10px 15px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
       .search { padding:11px 13px; border-bottom:1px solid var(--line); display:grid; gap:8px; }
       .search input { width:100%; padding:8px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; font-size:13px; }
       .conv-list { overflow-y:auto; flex:1; }
@@ -45,6 +53,17 @@
       .composer { display:grid; gap:8px; padding:12px 14px; border-top:1px solid var(--line); background:rgba(8,13,26,.5); }
       .composer textarea { width:100%; min-height:64px; max-height:160px; padding:9px 11px; border:1px solid var(--line); border-radius:10px; background:#0a1222; color:var(--text); font:inherit; font-size:13.5px; resize:vertical; }
       .composer .row { display:flex; gap:8px; align-items:center; }
+      .attach-chip { display:flex; align-items:center; gap:8px; padding:7px 10px; border:1px dashed rgba(96,165,250,.45); border-radius:9px; background:rgba(96,165,250,.08); font-size:12.5px; }
+      .attach-chip button { margin-left:auto; background:none; border:0; color:var(--muted); cursor:pointer; font:inherit; }
+      .order-pick { border:1px solid var(--line); border-radius:11px; background:#0a1222; max-height:220px; overflow:auto; }
+      .order-pick-head { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line); font-size:12.5px; color:var(--muted); }
+      .order-pick-head button { margin-left:auto; background:none; border:0; color:var(--muted); cursor:pointer; font:inherit; }
+      .order-pick button.pick { display:block; width:100%; text-align:left; padding:9px 10px; background:none; border:0; border-bottom:1px solid rgba(148,163,184,.08); color:var(--text); font:inherit; font-size:13px; cursor:pointer; }
+      .order-pick button.pick:hover { background:rgba(96,165,250,.08); }
+      .order-pick .pick-meta { color:var(--muted); font-size:11.5px; }
+      .msg .order-card { display:block; margin-top:6px; padding:8px 10px; border-radius:9px; background:rgba(96,165,250,.1); border:1px solid rgba(96,165,250,.28); color:var(--text); text-decoration:none; }
+      .msg .order-card strong { display:block; font-size:13px; font-weight:600; }
+      .msg .order-card span { display:block; font-size:11.5px; color:var(--muted); margin-top:2px; }
       .button { display:inline-flex; align-items:center; padding:7px 13px; border:1px solid var(--line); border-radius:9px; background:var(--soft); color:var(--text); text-decoration:none; font-size:12.5px; cursor:pointer; }
       .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
       .button:disabled { opacity:.5; cursor:not-allowed; }
@@ -70,6 +89,7 @@
         <a class="link" href="/my-orders">我的发单</a>
         <a class="link" href="/forum">论坛</a>
         <a class="link active" href="/messages">私信</a>
+        <span data-notify-bell></span>
         <span class="user" id="who"></span>
       </nav>
 
@@ -94,7 +114,11 @@
         <section class="panel" aria-label="消息内容">
           <div class="panel-head">
             <h2 id="thread-title">选择一个会话</h2>
-            <span class="count" id="thread-hint"></span>
+            <div class="thread-tools">
+              <span class="count" id="thread-hint"></span>
+              <button class="button" id="block-btn" type="button" hidden></button>
+              <button class="button" id="report-btn" type="button" hidden>举报</button>
+            </div>
           </div>
           <div class="thread">
             <div class="thread-body" id="thread-body">
@@ -102,7 +126,16 @@
             </div>
             <div class="composer hidden" id="composer">
               <textarea id="input" maxlength="1000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+              <div class="attach-chip hidden" id="attach-chip"></div>
+              <div class="order-pick hidden" id="order-pick">
+                <div class="order-pick-head">
+                  <span>选择要附上的订单（只能附自己发布的）</span>
+                  <button type="button" id="order-pick-close">关闭</button>
+                </div>
+                <div id="order-pick-list"></div>
+              </div>
               <div class="row">
+                <button class="button" id="attach-order" type="button">附上我的订单</button>
                 <button class="button primary" id="send" type="button">发送</button>
                 <span class="muted" id="counter">0 / 1000</span>
                 <p class="message" id="msg" role="status" aria-live="polite"></p>
@@ -123,6 +156,15 @@
         let peerName = "";
         let conversations = [];
         let polling = null;
+        let blockedState = { blocked: false, byMe: false, byPeer: false };
+        let peerBanned = false;
+        // 待附带的订单：{ id, title, priceCents, status }
+        let attachedOrder = null;
+        // 当前会话已经加载到浏览器的消息（升序）：分页 + 轮询都往这个数组里合并，
+        // 不再"每次请求就把整段历史替换成最近 50 条"，否则翻过的历史会被轮询抹掉。
+        let threadMessages = [];
+        let threadHasMore = false;
+        let loadingEarlier = false;
 
         function escapeHtml(value) {
           return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
@@ -201,11 +243,14 @@
           }
           $("conv-list").innerHTML = conversations.map((conv) => {
             const preview = conv.lastMessage
-              ? (conv.lastMessage.fromMe ? "我：" : "") + conv.lastMessage.body
+              ? (conv.lastMessage.fromMe ? "我：" : "")
+                + (conv.lastMessage.body || (conv.lastMessage.hasOrder ? "[订单]" : ""))
               : "还没有消息";
             return '<button class="conv" type="button" data-peer="' + escapeHtml(conv.peerId || "") + '"'
               + ' data-name="' + escapeHtml(conv.peerName) + '" aria-current="' + (conv.peerId === peerId) + '">'
-              + '<span class="conv-top"><span class="conv-name">' + escapeHtml(conv.peerName) + '</span>'
+              + '<span class="conv-top"><span class="conv-name">' + escapeHtml(conv.peerName)
+              + (conv.blocked ? ' <span class="count">已拉黑</span>' : "")
+              + (conv.peerBanned ? ' <span class="count">已封禁</span>' : "") + '</span>'
               + '<span class="conv-time">' + escapeHtml(timeText(conv.lastMessageAt)) + '</span></span>'
               + '<span class="conv-top"><span class="conv-preview">' + escapeHtml(preview || "") + '</span>'
               + (conv.unreadCount > 0 ? '<span class="dot">' + conv.unreadCount + "</span>" : "")
@@ -233,17 +278,63 @@
           });
         }
 
-        function renderMessages(messages) {
-          const list = sortByTime(messages);
+        // 按 id 合并：分页拿到的旧消息、轮询拿到的新消息都走这里。
+        // 返回新增条数，轮询据此决定要不要重绘（没有新消息就不动 DOM，避免滚动条乱跳）。
+        function mergeMessages(incoming) {
+          const map = new Map(threadMessages.map((message) => [message.id, message]));
+          let added = 0;
+          for (const message of incoming || []) {
+            if (!map.has(message.id)) added += 1;
+            map.set(message.id, message);
+          }
+          threadMessages = sortByTime(Array.from(map.values()));
+          return added;
+        }
+
+        const ORDER_STATUS_TEXT = {
+          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "服务中", COMPLETED: "已完成",
+          CANCELLED: "已取消", BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
+          DELETED: "已删除",
+        };
+
+        function money(cents) {
+          const value = Number(cents);
+          if (!Number.isFinite(value)) return "—";
+          return "¥" + (value / 100).toFixed(2);
+        }
+
+        // 订单卡片：订单还在时可点进详情；已删除 / 归档的只展示脱敏文案（B1-7）。
+        // priceCents 为 null 表示金额不可见（删单），此时不显示 ¥0.00。
+        function orderCardHtml(order) {
+          if (!order) return "";
+          const status = ORDER_STATUS_TEXT[order.status] || order.status || "已归档";
+          const title = order.title || "已归档";
+          const meta = [order.priceCents === null || order.priceCents === undefined ? "" : money(order.priceCents), status]
+            .filter(Boolean)
+            .join(" · ");
+          if (order.archived) {
+            return '<div class="order-card">'
+              + "<strong>" + escapeHtml(title) + "</strong>"
+              + "<span>" + escapeHtml(meta) + "（原始信息已隐藏）</span></div>";
+          }
+          return '<a class="order-card" href="/orders/' + encodeURIComponent(order.id) + '">'
+            + "<strong>订单 · " + escapeHtml(title) + "</strong>"
+            + "<span>" + escapeHtml(meta) + "</span></a>";
+        }
+
+        function renderMessages() {
           const body = $("thread-body");
-          if (!list.length) {
+          if (!threadMessages.length) {
             body.innerHTML = '<div class="state">还没有消息，打个招呼吧。</div>';
             return;
           }
           const stickBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
           const html = [];
+          if (threadHasMore) {
+            html.push('<button class="button" id="load-earlier" type="button" style="display:block;margin:4px auto 10px">加载更早的消息</button>');
+          }
           let lastDay = "";
-          for (const message of list) {
+          for (const message of threadMessages) {
             const when = new Date(message.createdAt);
             if (Number.isFinite(when.getTime())) {
               const key = dayKey(when);
@@ -255,21 +346,126 @@
             const mine = message.fromId === me.id;
             html.push(
               '<div class="msg ' + (mine ? "me" : "them") + '" title="' + escapeHtml(fullTimeText(message.createdAt)) + '">'
-              + escapeHtml(message.body)
+              + (message.body ? escapeHtml(message.body) : "")
+              + orderCardHtml(message.order)
               + '<span class="stamp">' + escapeHtml(clockText(message.createdAt)) + "</span></div>"
             );
           }
           body.innerHTML = html.join("");
           // 只有本来就贴着底部时才自动滚到底，避免翻看历史时被轮询拽走。
           if (stickBottom) body.scrollTop = body.scrollHeight;
+          const earlier = $("load-earlier");
+          if (earlier) earlier.addEventListener("click", loadEarlier);
+        }
+
+        const PAGE_SIZE = 50;
+
+        // 往前翻一页：以当前最早一条的时间为游标。翻历史不触发已读，未读数不会被"看历史"吃掉。
+        async function loadEarlier() {
+          if (loadingEarlier || !peerId || !threadHasMore) return;
+          const oldest = threadMessages[0];
+          if (!oldest) return;
+          loadingEarlier = true;
+          const body = $("thread-body");
+          const prevHeight = body.scrollHeight;
+          const prevTop = body.scrollTop;
+          try {
+            const url = "/api/messages/with/" + encodeURIComponent(peerId)
+              + "?limit=" + PAGE_SIZE + "&before=" + encodeURIComponent(oldest.createdAt);
+            const { response, payload } = await api(url);
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return; }
+            threadHasMore = payload.hasMore === true;
+            mergeMessages(payload.messages || []);
+            renderMessages();
+            // 内容加在上方：把视口拉回原来的相对位置，避免"一翻页就跳到最上面"。
+            body.scrollTop = body.scrollHeight - prevHeight + prevTop;
+          } catch {
+            setMessage("网络错误", "error");
+          } finally {
+            loadingEarlier = false;
+          }
+        }
+
+        // 拉黑/举报工具条：拉黑后隐藏输入框，改为说明条；已拉黑可在这里取消。
+        function updateThreadTools() {
+          const show = Boolean(peerId);
+          const blockBtn = $("block-btn");
+          const reportBtn = $("report-btn");
+          blockBtn.hidden = !show;
+          reportBtn.hidden = !show;
+          blockBtn.textContent = blockedState.byMe ? "取消拉黑" : "拉黑";
+
+          const composer = $("composer");
+          if (peerBanned) {
+            composer.classList.add("hidden");
+            $("thread-hint").textContent = "对方账号已被封禁，无法继续发送";
+            return;
+          }
+          if (blockedState.blocked) {
+            composer.classList.add("hidden");
+            $("thread-hint").textContent = blockedState.byMe
+              ? "已拉黑对方，双方都无法发送"
+              : "对方已将你拉黑，无法发送";
+          } else {
+            composer.classList.remove("hidden");
+            $("thread-hint").textContent = "";
+          }
+        }
+
+        async function toggleBlock() {
+          if (!peerId) return;
+          const action = blockedState.byMe ? "取消拉黑" : "拉黑";
+          if (blockedState.byMe) {
+            if (!window.confirm("取消拉黑后，双方可以重新发送消息。确认？")) return;
+          } else if (!window.confirm("拉黑后双方都不能再发消息，历史记录仍保留。确认拉黑 " + peerName + "？")) {
+            return;
+          }
+
+          $("block-btn").disabled = true;
+          try {
+            const { response, payload } = blockedState.byMe
+              ? await api("/api/messages/block/" + encodeURIComponent(peerId), { method: "DELETE" })
+              : await api("/api/messages/block/" + encodeURIComponent(peerId), { method: "POST" });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || action + "失败", "error"); return; }
+            setMessage(action + "成功", "ok");
+            await openThread(peerId, peerName, false);
+            await loadConversations();
+          } catch {
+            setMessage("网络错误", "error");
+          } finally {
+            $("block-btn").disabled = false;
+          }
+        }
+
+        async function reportPeer() {
+          if (!peerId) return;
+          const input = window.prompt("请填写举报理由（2–200 字），例如：持续发送骚扰信息", "");
+          if (input === null) return;
+          const reason = input.trim();
+          if (reason.length < 2) { setMessage("举报理由至少 2 个字", "error"); return; }
+
+          $("report-btn").disabled = true;
+          try {
+            const { response, payload } = await api("/api/messages/report/" + encodeURIComponent(peerId), {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ reason }),
+            });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "举报失败", "error"); return; }
+            setMessage("举报已提交，管理员会尽快处理", "ok");
+          } catch {
+            setMessage("网络错误", "error");
+          } finally {
+            $("report-btn").disabled = false;
+          }
         }
 
         async function openThread(id, name, updateUrl) {
+          clearAttachment();
           peerId = id;
           peerName = name || "对方";
           $("thread-title").textContent = "与 " + peerName;
           $("thread-hint").textContent = "";
-          $("composer").classList.remove("hidden");
           $("thread-body").innerHTML = '<div class="state">加载中…</div>';
           renderConversations();
 
@@ -277,11 +473,24 @@
           if (response.status === 401) { window.location.href = "/login?next=/messages"; return; }
           if (!response.ok || !payload.ok) {
             $("thread-body").innerHTML = '<div class="state">' + escapeHtml(payload.error || "会话打不开") + "</div>";
+            blockedState = { blocked: false, byMe: false, byPeer: false };
+            peerBanned = false;
+            updateThreadTools();
             return;
           }
           peerName = (payload.peer && payload.peer.name) || peerName;
           $("thread-title").textContent = "与 " + peerName;
-          renderMessages(payload.messages || []);
+          peerBanned = payload.peerBanned === true;
+          blockedState = {
+            blocked: payload.blocked === true,
+            byMe: payload.blockedByMe === true,
+            byPeer: payload.blockedByPeer === true,
+          };
+          updateThreadTools();
+          threadMessages = [];
+          threadHasMore = payload.hasMore === true;
+          mergeMessages(payload.messages || []);
+          renderMessages();
           setMessage("", "");
           if (updateUrl) {
             const url = new URL(window.location.href);
@@ -295,22 +504,30 @@
 
         async function send() {
           if (!peerId) return;
+          if (blockedState.blocked) { setMessage("已拉黑，双方都无法发送消息", "error"); return; }
           const body = $("input").value.trim();
-          if (!body) { setMessage("消息不能为空", "error"); return; }
+          if (!body && !attachedOrder) { setMessage("消息不能为空", "error"); return; }
           $("send").disabled = true;
           setMessage("发送中…");
           try {
             const { response, payload } = await api("/api/messages/with/" + encodeURIComponent(peerId), {
               method: "POST",
               headers: { "content-type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ body }),
+              body: JSON.stringify(attachedOrder ? { body, orderId: attachedOrder.id } : { body }),
             });
             if (response.status === 401) { window.location.href = "/login?next=/messages"; return; }
             if (!response.ok || !payload.ok) { setMessage(payload.error || "发送失败", "error"); return; }
             $("input").value = "";
             $("counter").textContent = "0 / 1000";
+            clearAttachment();
             setMessage("已发送", "ok");
-            await openThread(peerId, peerName, false);
+            // 直接把新消息并进已有列表：不重新拉整段会话，翻过的历史不会丢。
+            if (payload.message) {
+              mergeMessages([payload.message]);
+              renderMessages();
+              $("thread-body").scrollTop = $("thread-body").scrollHeight;
+            }
+            await loadConversations();
           } catch {
             setMessage("网络错误", "error");
           } finally {
@@ -322,9 +539,18 @@
           if (polling) clearInterval(polling);
           polling = setInterval(async () => {
             if (!peerId || document.hidden) return;
-            const { response, payload } = await api("/api/messages/with/" + encodeURIComponent(peerId));
+            // 只取最近一页：轮询关心的是"有没有新消息"，历史已经在本地了。
+            const { response, payload } = await api("/api/messages/with/" + encodeURIComponent(peerId) + "?limit=" + PAGE_SIZE);
             if (!response.ok || !payload.ok) return;
-            renderMessages(payload.messages || []);
+            peerBanned = payload.peerBanned === true;
+            blockedState = {
+              blocked: payload.blocked === true,
+              byMe: payload.blockedByMe === true,
+              byPeer: payload.blockedByPeer === true,
+            };
+            updateThreadTools();
+            const added = mergeMessages(payload.messages || []);
+            if (added > 0) renderMessages();
             loadConversations();
           }, 5000);
         }
@@ -353,6 +579,70 @@
           }, 220);
         }
 
+        function clearAttachment() {
+          attachedOrder = null;
+          const chip = $("attach-chip");
+          chip.classList.add("hidden");
+          chip.innerHTML = "";
+          $("order-pick").classList.add("hidden");
+        }
+
+        function renderAttachment() {
+          const chip = $("attach-chip");
+          if (!attachedOrder) {
+            chip.classList.add("hidden");
+            chip.innerHTML = "";
+            return;
+          }
+          chip.classList.remove("hidden");
+          chip.innerHTML = "<span>附带订单：" + escapeHtml(attachedOrder.title)
+            + " · " + escapeHtml(money(attachedOrder.priceCents)) + "</span>"
+            + '<button type="button" id="attach-remove">移除</button>';
+          $("attach-remove").addEventListener("click", clearAttachment);
+        }
+
+        // 打开选单面板：只列「我发布的」订单，进行中的排在前面。
+        async function openOrderPicker() {
+          const panel = $("order-pick");
+          const list = $("order-pick-list");
+          list.innerHTML = '<div class="state">加载中…</div>';
+          panel.classList.remove("hidden");
+
+          const { response, payload } = await api("/api/orders?scope=mine");
+          if (!response.ok || !payload.ok) {
+            list.innerHTML = '<div class="state">订单加载失败，请重试</div>';
+            return;
+          }
+          const orders = (payload.orders || []).filter((order) => order.status !== "DELETED");
+          if (!orders.length) {
+            list.innerHTML = '<div class="state">你还没有发布过订单，可以先去 <a href="/orders/new">发单</a></div>';
+            return;
+          }
+          const weight = { OPEN: 0, CLAIMED: 1, IN_PROGRESS: 2, COMPLETED: 3, CANCELLED: 4 };
+          orders.sort((a, b) => (weight[a.status] ?? 9) - (weight[b.status] ?? 9));
+
+          list.innerHTML = orders.slice(0, 30).map((order) =>
+            '<button class="pick" type="button" data-pick="' + escapeHtml(order.id) + '">'
+            + escapeHtml(order.title)
+            + ' <span class="pick-meta">' + escapeHtml(money(order.priceCents)) + " · "
+            + escapeHtml(ORDER_STATUS_TEXT[order.status] || order.status) + "</span></button>"
+          ).join("");
+
+          for (const button of list.querySelectorAll("[data-pick]")) {
+            button.addEventListener("click", () => {
+              attachedOrder = orders.find((order) => order.id === button.dataset.pick) || null;
+              renderAttachment();
+              panel.classList.add("hidden");
+            });
+          }
+        }
+
+        $("attach-order").addEventListener("click", () => {
+          if ($("order-pick").classList.contains("hidden")) openOrderPicker();
+          else $("order-pick").classList.add("hidden");
+        });
+        $("order-pick-close").addEventListener("click", () => $("order-pick").classList.add("hidden"));
+
         $("input").addEventListener("input", () => {
           $("counter").textContent = Array.from($("input").value).length + " / 1000";
         });
@@ -363,6 +653,8 @@
           }
         });
         $("send").addEventListener("click", send);
+        $("block-btn").addEventListener("click", toggleBlock);
+        $("report-btn").addEventListener("click", reportPeer);
         $("search").addEventListener("input", onSearch);
 
         (async function init() {
@@ -373,5 +665,6 @@
         })();
       })();
     </script>
+  <script src="/assets/notify.js" defer></script>
   </body>
 </html>

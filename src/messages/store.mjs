@@ -7,13 +7,20 @@
 //
 // 结构：
 //   conversations: [{ id, participants:[userId, userId], createdAt, updatedAt, lastMessageAt }]
-//   messages:      [{ id, conversationId, fromId, toId, body, createdAt, readAt }]
+//   messages:      [{ id, conversationId, fromId, toId, body, createdAt, readAt,
+//                     orderId, orderTitle, orderPriceCents, orderStatus }]
+//   orderId 非空表示这条私信附带了自己发布的订单卡片；快照字段只用于订单不存在时兜底。
+//   blocks:        [{ userId, blockedId, createdAt }]  userId 拉黑了 blockedId
 // 会话按 participants 两人固定成对，不区分发起方。
+// 举报统一落在 data/reports.json（见 src/reports/），这里只存拉黑关系。
+// 只读读取走解析缓存，写路径不走缓存（见 src/storage/read-cache.mjs）。
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DataError } from '../storage/data-error.mjs';
+import { forget, readCached } from '../storage/read-cache.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/messages.json';
@@ -33,7 +40,7 @@ export function newId(prefix) {
 }
 
 export function emptyStore() {
-  return { version: MESSAGES_VERSION, conversations: [], messages: [] };
+  return { version: MESSAGES_VERSION, conversations: [], messages: [], blocks: [] };
 }
 
 function text(value, fallback = '') {
@@ -68,6 +75,21 @@ function normalizeMessage(raw) {
     body: text(raw.body),
     createdAt: text(raw.createdAt, new Date(0).toISOString()),
     readAt: raw.readAt ? text(raw.readAt) : null,
+    orderId: raw.orderId ? text(raw.orderId) : null,
+    orderTitle: raw.orderTitle ? text(raw.orderTitle) : null,
+    orderPriceCents: Number.isInteger(raw.orderPriceCents) ? raw.orderPriceCents : null,
+    orderStatus: raw.orderStatus ? text(raw.orderStatus) : null,
+  };
+}
+
+function normalizeBlock(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.userId !== 'string' || typeof raw.blockedId !== 'string') return null;
+  if (!raw.userId || !raw.blockedId || raw.userId === raw.blockedId) return null;
+  return {
+    userId: raw.userId,
+    blockedId: raw.blockedId,
+    createdAt: text(raw.createdAt, new Date(0).toISOString()),
   };
 }
 
@@ -79,11 +101,16 @@ function normalizeStore(raw) {
       ? data.conversations.map(normalizeConversation).filter(Boolean)
       : [],
     messages: Array.isArray(data.messages) ? data.messages.map(normalizeMessage).filter(Boolean) : [],
+    blocks: Array.isArray(data.blocks) ? data.blocks.map(normalizeBlock).filter(Boolean) : [],
   };
 }
 
 export function readStore() {
-  const file = messagesFilePath();
+  return readCached(messagesFilePath(), parseStoreFile);
+}
+
+// 不走缓存的解析：写路径专用。
+function parseStoreFile(file) {
   if (!existsSync(file)) return emptyStore();
 
   const content = readFileSync(file, 'utf8');
@@ -93,7 +120,7 @@ export function readStore() {
   try {
     parsed = JSON.parse(content);
   } catch {
-    throw new Error('私信数据文件损坏，需人工处理');
+    throw new DataError('私信');
   }
   return normalizeStore(parsed);
 }
@@ -111,6 +138,7 @@ export function writeStore(data) {
     /* Windows 上 chmod 可能无效，忽略 */
   }
   renameSync(tmp, file);
+  forget(file);
   return payload;
 }
 
@@ -118,7 +146,7 @@ let writeQueue = Promise.resolve();
 
 export function mutateStore(mutator) {
   const task = writeQueue.then(async () => {
-    const data = readStore();
+    const data = parseStoreFile(messagesFilePath());
     const result = await mutator(data);
     writeStore(data);
     return result;

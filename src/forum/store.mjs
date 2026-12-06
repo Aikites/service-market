@@ -5,7 +5,8 @@
 //   - 目录不存在时创建；tmp + rename 原子替换；文件权限尽量 0o600（Windows 忽略）；
 //   - 同进程写操作用 Promise 队列串行，避免并发写坏 JSON（与 src/auth/store.mjs 同一思路）；
 //   - 首次访问且文件不存在时写入三个默认板块（幂等）；
-//   - 帖子/回复不物理删除，只把 status 改成 DELETED。
+//   - 帖子/回复不物理删除，只把 status 改成 DELETED；
+//   - 只读读取走解析缓存，写路径不走缓存（见 src/storage/read-cache.mjs）。
 //
 // 明确限制：这是单实例文件存储，不是生产数据库；多进程/多实例会互相覆盖。
 
@@ -13,6 +14,8 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DataError } from '../storage/data-error.mjs';
+import { forget, readCached } from '../storage/read-cache.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/forum.json';
@@ -22,7 +25,7 @@ export const THREAD_STATUS = { PUBLISHED: 'PUBLISHED', DELETED: 'DELETED' };
 // 三个固定板块：首次写入后由 data/forum.json 作为权威来源。
 export const DEFAULT_BOARDS = [
   { slug: 'tech', name: '技术交流', description: '技术问题、方案讨论' },
-  { slug: 'demand', name: '需求讨论', description: '需求澄清与订单讨论' },
+  { slug: 'demand', name: '需求讨论', description: '需求澄清与自由讨论' },
   { slug: 'chat', name: '闲聊灌水', description: '非技术闲聊' },
 ];
 
@@ -79,8 +82,21 @@ function normalizeThread(raw) {
     pinned: raw.pinned === true,
     refType: typeof raw.refType === 'string' ? raw.refType : null,
     refId: typeof raw.refId === 'string' ? raw.refId : null,
+    // 附图（B2-6）：只存本站 /uploads/ 的相对地址，最多 3 张。
+    images: Array.isArray(raw.images)
+      ? raw.images
+          .filter(
+            (url) =>
+              typeof url === 'string' &&
+              /^\/uploads\/[A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif)$/.test(url)
+          )
+          .slice(0, 3)
+      : [],
     createdAt: text(raw.createdAt, new Date(0).toISOString()),
     updatedAt: text(raw.updatedAt, text(raw.createdAt, new Date(0).toISOString())),
+    // 限时编辑留痕（B2-3）：editedAt 记录最后一次编辑时间，editCount 供前端显示「已编辑」。
+    editedAt: raw.editedAt ? text(raw.editedAt) : null,
+    editCount: Number.isInteger(raw.editCount) && raw.editCount > 0 ? raw.editCount : 0,
   };
 }
 
@@ -95,6 +111,8 @@ function normalizeReply(raw) {
     content: text(raw.content),
     status,
     createdAt: text(raw.createdAt, new Date(0).toISOString()),
+    editedAt: raw.editedAt ? text(raw.editedAt) : null,
+    editCount: Number.isInteger(raw.editCount) && raw.editCount > 0 ? raw.editCount : 0,
   };
 }
 
@@ -120,7 +138,11 @@ function normalizeStore(raw) {
 }
 
 export function readStore() {
-  const file = forumFilePath();
+  return readCached(forumFilePath(), parseStoreFile);
+}
+
+// 不走缓存的解析：写路径专用。
+function parseStoreFile(file) {
   if (!existsSync(file)) return emptyStore();
 
   const content = readFileSync(file, 'utf8');
@@ -131,7 +153,7 @@ export function readStore() {
     parsed = JSON.parse(content);
   } catch {
     // 不把文件内容或路径细节抛给客户端，由 HTTP 层统一返回通用错误。
-    throw new Error('论坛数据文件损坏，需人工处理');
+    throw new DataError('论坛');
   }
   return normalizeStore(parsed);
 }
@@ -149,6 +171,7 @@ export function writeStore(data) {
     /* Windows 上 chmod 可能无效，忽略 */
   }
   renameSync(tmp, file);
+  forget(file);
   return payload;
 }
 
@@ -157,7 +180,7 @@ let writeQueue = Promise.resolve();
 // 读-改-写整段串行：mutator 内可以抛错，抛错时不落盘。
 export function mutateStore(mutator) {
   const task = writeQueue.then(async () => {
-    const data = readStore();
+    const data = parseStoreFile(forumFilePath());
     const result = await mutator(data);
     writeStore(data);
     return result;

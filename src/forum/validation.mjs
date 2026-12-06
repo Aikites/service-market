@@ -19,6 +19,10 @@ export const BOARD_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 export const REF_TYPES = ['ORDER', 'REQUIREMENT'];
 export const REF_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
+// 附图（B2-6）：只收本站 /uploads/ 的图片地址，最多 3 张，去重后保序。
+export const MAX_IMAGES = 3;
+const IMAGE_URL_RE = /^\/uploads\/[A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif)$/;
+
 function lengthOf(value) {
   return Array.from(value).length;
 }
@@ -83,4 +87,33 @@ export function parsePageSize(value, fallback = PAGE_SIZE) {
 export function clampPage(page, totalPages) {
   if (totalPages < 1) return 1;
   return Math.min(Math.max(1, page), totalPages);
+}
+
+// 限时编辑窗口（B2-3）：默认 15 分钟，0 表示关闭编辑；非法值回落到默认。
+function editWindowMinutes() {
+  const raw = Number(process.env.FORUM_EDIT_WINDOW_MINUTES);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 15;
+}
+
+export const EDIT_WINDOW_MS = editWindowMinutes() * 60 * 1000;
+
+export function canEditAt(createdAt, now = Date.now()) {
+  if (EDIT_WINDOW_MS <= 0) return false;
+  const created = Date.parse(createdAt);
+  if (!Number.isFinite(created)) return false;
+  return now - created >= 0 && now - created <= EDIT_WINDOW_MS;
+}
+
+export function normalizeImages(value) {
+  if (value == null || value === '') return [];
+  if (!Array.isArray(value)) throw new HttpError(400, '附图格式不正确');
+  if (value.length > MAX_IMAGES) throw new HttpError(400, `最多上传 ${MAX_IMAGES} 张附图`);
+
+  const images = [];
+  for (const item of value) {
+    const url = normalizeText(item);
+    if (!IMAGE_URL_RE.test(url)) throw new HttpError(400, '附图地址不合法');
+    if (!images.includes(url)) images.push(url);
+  }
+  return images;
 }

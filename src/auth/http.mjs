@@ -84,9 +84,17 @@ export async function readJsonBody(req, limit = MAX_BODY_BYTES) {
 }
 
 // 带 Origin 的 POST 必须与 Host 同源，降低跨站写 Cookie 的风险。
+// 没有 Origin 时用 Fetch Metadata（Sec-Fetch-Site）兜底：
+// 现代浏览器发跨站请求会带 cross-site，缺 Origin 也不能放过。
 export function assertSameOrigin(req) {
-  const origin = req.headers && req.headers.origin;
-  if (typeof origin !== 'string' || !origin) return;
+  const headers = (req && req.headers) || {};
+  const origin = headers.origin;
+
+  if (typeof origin !== 'string' || !origin) {
+    const site = String(headers['sec-fetch-site'] || '').toLowerCase();
+    if (site === 'cross-site') throw new HttpError(403, '跨站请求被拒绝');
+    return;
+  }
 
   let originHost;
   try {
@@ -95,7 +103,7 @@ export function assertSameOrigin(req) {
     throw new HttpError(403, '请求来源不合法');
   }
 
-  const host = req.headers.host;
+  const host = headers.host;
   if (!host || originHost !== host) {
     throw new HttpError(403, '跨站请求被拒绝');
   }

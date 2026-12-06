@@ -7,21 +7,62 @@
 //   GET    /api/admin/threads           帖子列表（可含已删除）
 //   DELETE /api/admin/threads/:id       管理员软删除任意帖子
 //   GET    /api/admin/orders            全部订单（不限状态）
+//   GET    /api/admin/reports           举报列表（默认待处理）
+//   POST   /api/admin/reports/:id/handle 处置举报 { action: RESOLVE|DISMISS, note }
+//   POST   /api/admin/users/:id/ban     封禁/解封用户 { banned, reason }
+//   GET    /api/admin/orders/:id        单笔订单留档（含已删除，纠纷举证用）
+//   POST   /api/admin/orders/:id/breach 判定违约 { responsibility: BUYER|PROVIDER, note }
+//   GET    /api/admin/risk              风控总览（今日命中 / 待处理申诉 / 待复核标记）
+//   GET    /api/admin/risk/penalties    处罚记录（?status=ACTIVE|PENDING|REVOKED|ALL）
+//   POST   /api/admin/risk/penalties/:id/appeal 复核申诉 { action: ACCEPT|REJECT, note }
+//   POST   /api/admin/risk/penalties/:id/revoke 直接撤销处罚 { note }
+//   GET    /api/admin/risk/flags        待复核标记（刷量 / 同 IP）
+//   POST   /api/admin/risk/flags/:id    处理标记 { action: CONFIRM|PASS, note }
+//   GET    /api/admin/risk/allowlist    风控白名单
+//   POST   /api/admin/risk/allowlist    增删白名单 { userId, note, enabled }
+//   GET    /api/admin/risk/logs         风控日志
 //
 // 安全约束：全部先过 requireAdmin；不返回 passwordHash；不允许改自己的角色，
-// 也不允许把最后一个管理员降级（否则没人能再进后台）。
+// 也不允许把最后一个管理员降级/封禁（否则没人能再进后台）。
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireAdmin } from '../auth/middleware.mjs';
+import { revokeUserSessions } from '../auth/session.mjs';
 import { mutateStore as mutateAuthStore, readStore as readAuthStore } from '../auth/store.mjs';
-import { deleteThreadAsAdmin } from '../forum/service.mjs';
+import { deleteThreadAsAdmin, hideThreadsOfAuthor } from '../forum/service.mjs';
 import { ensureStore as ensureForumStore, readStore as readForumStore } from '../forum/store.mjs';
-import { listOrders } from '../orders/service.mjs';
+import { cancelOrdersOfUser, getOrder, listOrders, markOrderBreach } from '../orders/service.mjs';
+import { voidOrderReviews } from '../reviews/service.mjs';
+import {
+  listAllowlist,
+  listFlags,
+  listLogs,
+  listPenalties,
+  recordBuyerBreach,
+  recordPenalty,
+  recordProviderBreach,
+  resolveAppeal,
+  resolveFlag,
+  revokePenalty,
+  riskSummary,
+  setAllowlist,
+} from '../risk/service.mjs';
+import { PENALTY_TYPE, SCOPE } from '../risk/rules.mjs';
+import { FLAG_KIND } from '../risk/store.mjs';
+import { countOpenReports, handleReport, listReports } from '../reports/service.mjs';
+import { isDataError } from '../storage/data-error.mjs';
 
 const ID = '([A-Za-z0-9_-]{1,64})';
 const ROLES = ['USER', 'ADMIN'];
 const THREAD_DELETED = 'DELETED';
 const THREAD_PUBLISHED = 'PUBLISHED';
+
+// 分页参数夹取：非法值退回默认，避免 NaN 传进 slice。
+function clampInt(value, fallback, min, max) {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
 
 function countBy(items, key) {
   const map = new Map();
@@ -39,7 +80,7 @@ async function handleOverview(req, res) {
 
   const auth = readAuthStore();
   const forum = readForumStore();
-  const orderStatuses = ['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
+  const orderStatuses = ['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'];
   const ordersByStatus = {};
   for (const status of orderStatuses) {
     ordersByStatus[status] = (await listOrders({ status })).length;
@@ -67,6 +108,10 @@ async function handleOverview(req, res) {
       byStatus: ordersByStatus,
       deleted: deletedOrders,
     },
+    reports: {
+      open: countOpenReports(),
+    },
+    risk: riskSummary(),
   });
 }
 
@@ -92,6 +137,8 @@ async function handleUsers(req, res) {
       email: user.email,
       name: user.name,
       role: user.role,
+      status: user.status === 'BANNED' ? 'BANNED' : 'ACTIVE',
+      banReason: user.banReason || null,
       createdAt: user.createdAt,
       threadCount: threadCounts.get(user.id) || 0,
       orderCount: orderCounts.get(user.id) || 0,
@@ -186,10 +233,279 @@ async function handleThreadDelete(req, res, ctx) {
 async function handleOrders(req, res, ctx) {
   await requireAdmin(req);
   const raw = String(ctx.searchParams.get('status') || 'ALL').toUpperCase();
-  const allowed = ['ALL', 'OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'DELETED'];
+  const allowed = [
+    'ALL',
+    'OPEN',
+    'CLAIMED',
+    'IN_PROGRESS',
+    'COMPLETED',
+    'CANCELLED',
+    'BUYER_BREACH',
+    'PROVIDER_BREACH',
+    'DELETED',
+  ];
   if (!allowed.includes(raw)) throw new HttpError(400, 'status 不合法');
-  const orders = await listOrders({ status: raw });
-  return sendJson(res, 200, { ok: true, total: orders.length, orders });
+  // limit 默认 50（后台一屏够看），offset 用于「加载更多」；total 始终是过滤后的全量条数。
+  const all = await listOrders({ status: raw });
+  const total = all.length;
+  const limit = clampInt(ctx.searchParams.get('limit'), 50, 1, 200);
+  const offset = clampInt(ctx.searchParams.get('offset'), 0, 0, 100000);
+  const orders = all.slice(offset, offset + limit);
+  return sendJson(res, 200, { ok: true, total, orders, hasMore: offset + orders.length < total });
+}
+
+async function handleReports(req, res, ctx) {
+  await requireAdmin(req);
+  await ensureForumStore();
+
+  const status = String(ctx.searchParams.get('status') || 'OPEN').toUpperCase();
+  const reports = listReports({ status });
+  const auth = readAuthStore();
+  const forum = readForumStore();
+  const userNames = new Map(auth.users.map((user) => [user.id, user.name]));
+  const threadTitles = new Map(forum.threads.map((thread) => [thread.id, thread.title]));
+
+  return sendJson(res, 200, {
+    ok: true,
+    total: reports.length,
+    reports: reports.map((report) => ({
+      ...report,
+      reporterName: userNames.get(report.reporterId) || '已注销用户',
+      targetName:
+        report.kind === 'USER'
+          ? userNames.get(report.targetId) || '已注销用户'
+          : threadTitles.get(report.targetId) || (report.context && report.context.title) || '帖子已删除',
+    })),
+  });
+}
+
+async function handleReportAction(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const report = await handleReport({
+    reportId: ctx.match[1],
+    adminId: user.id,
+    action: body.action,
+    note: body.note,
+  });
+  return sendJson(res, 200, { ok: true, report });
+}
+
+async function handleUserBan(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user: me } = await requireAdmin(req);
+
+  const targetId = ctx.match[1];
+  const body = await readJsonBody(req);
+  const banned = body.banned !== false;
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : '';
+
+  if (targetId === me.id) throw new HttpError(400, '不能封禁自己');
+
+  const updated = await mutateAuthStore((data) => {
+    const user = data.users.find((item) => item.id === targetId);
+    if (!user) throw new HttpError(404, '用户不存在');
+
+    if (banned && user.role === 'ADMIN') {
+      const activeAdmins = data.users.filter((item) => item.role === 'ADMIN' && item.status !== 'BANNED');
+      if (activeAdmins.length <= 1) throw new HttpError(400, '至少要保留一个可用管理员');
+    }
+
+    const now = new Date().toISOString();
+    user.status = banned ? 'BANNED' : 'ACTIVE';
+    user.bannedAt = banned ? now : null;
+    user.bannedBy = banned ? me.id : null;
+    user.banReason = banned ? reason || null : null;
+    user.updatedAt = now;
+    return user;
+  });
+
+  // 封禁立即踢下线，避免旧会话继续操作。
+  if (banned) await revokeUserSessions(targetId);
+
+  // 清理存量：帖子下架、订单关闭或释放。否则被封的人还能继续占着大厅和帖子。
+  let cleanup = null;
+  if (banned) {
+    const [forum, orders] = await Promise.all([
+      hideThreadsOfAuthor({ authorId: targetId }),
+      cancelOrdersOfUser({ userId: targetId, reason: reason || undefined }),
+    ]);
+    cleanup = { threads: forum.threads, replies: forum.replies, orders };
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    user: { id: updated.id, name: updated.name, status: updated.status },
+    cleanup,
+  });
+}
+
+async function handleOrderArchive(req, res, ctx) {
+  await requireAdmin(req);
+  // includeDeleted：已删除订单也要能读到（§0.3 全部留档、可举证）。
+  const order = await getOrder({ orderId: ctx.match[1], includeDeleted: true });
+  return sendJson(res, 200, { ok: true, order });
+}
+
+async function handleOrderBreach(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+
+  const result = await markOrderBreach({
+    orderId: ctx.match[1],
+    responsibility: body.responsibility,
+    adminId: user.id,
+    note: body.note,
+  });
+
+  // 责任方记账：发单方 → 限发单；接单方 → 限抢单（§4.5 / §4.6）。
+  const payload = {
+    userId: result.targetUserId,
+    orderId: result.order.id,
+    note: typeof body.note === 'string' ? body.note : null,
+    adminId: user.id,
+  };
+  const risk =
+    result.responsibility === 'BUYER'
+      ? await recordBuyerBreach(payload)
+      : await recordProviderBreach(payload);
+
+  return sendJson(res, 200, {
+    ok: true,
+    order: result.order,
+    responsibility: result.responsibility,
+    risk: { dayCount: risk.dayCount, until: risk.until, repeat: risk.repeat === true },
+  });
+}
+
+async function handleRiskOverview(req, res) {
+  await requireAdmin(req);
+  return sendJson(res, 200, { ok: true, summary: riskSummary() });
+}
+
+async function handleRiskPenalties(req, res, ctx) {
+  await requireAdmin(req);
+  const status = String(ctx.searchParams.get('status') || 'ALL').toUpperCase();
+  const auth = readAuthStore();
+  const names = new Map(auth.users.map((user) => [user.id, user.name]));
+  const penalties = listPenalties({ status }).map((penalty) => ({
+    ...penalty,
+    userName: names.get(penalty.userId) || '已注销用户',
+  }));
+  return sendJson(res, 200, { ok: true, total: penalties.length, penalties });
+}
+
+async function handlePenaltyAppeal(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const penalty = await resolveAppeal({
+    penaltyId: ctx.match[1],
+    adminId: user.id,
+    action: body.action,
+    note: body.note,
+  });
+  return sendJson(res, 200, { ok: true, penalty });
+}
+
+async function handlePenaltyRevoke(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const penalty = await revokePenalty({ penaltyId: ctx.match[1], adminId: user.id, note: body.note });
+  return sendJson(res, 200, { ok: true, penalty });
+}
+
+async function handleRiskFlags(req, res, ctx) {
+  await requireAdmin(req);
+  const status = String(ctx.searchParams.get('status') || 'PENDING').toUpperCase();
+  const auth = readAuthStore();
+  const names = new Map(auth.users.map((user) => [user.id, user.name]));
+  const all = listFlags({ status });
+  const total = all.length;
+  const limit = clampInt(ctx.searchParams.get('limit'), 100, 1, 500);
+  const offset = clampInt(ctx.searchParams.get('offset'), 0, 0, 100000);
+  const flags = all.slice(offset, offset + limit).map((flag) => ({
+    ...flag,
+    userName: flag.userId ? names.get(flag.userId) || '已注销用户' : null,
+    peerName: flag.peerId ? names.get(flag.peerId) || '已注销用户' : null,
+  }));
+  // total 是「过滤后的总数」，不是当前页长度——分页后前端要据此判断还有没有下一页。
+  return sendJson(res, 200, { ok: true, total, flags, hasMore: offset + flags.length < total });
+}
+
+async function handleRiskFlagAction(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const action = String(body.action || '').toUpperCase();
+
+  const flag = await resolveFlag({
+    flagId: ctx.match[1],
+    adminId: user.id,
+    action,
+    note: body.note,
+  });
+
+  // 刷量成立：作废该单评价（不再计分）并给接单人记一条信用处置。
+  let voided = null;
+  if (action === 'CONFIRM' && flag.kind === FLAG_KIND.SUSPECT_FAST && flag.orderId) {
+    voided = await voidOrderReviews({
+      orderId: flag.orderId,
+      adminId: user.id,
+      reason: '后台判定刷单',
+    });
+    if (flag.userId) {
+      await recordPenalty({
+        userId: flag.userId,
+        type: PENALTY_TYPE.FAKE_REVIEW,
+        scope: SCOPE.CREDIT,
+        orderId: flag.orderId,
+        source: 'ADMIN',
+        note: `订单 ${flag.orderId} 判定刷单，评价作废`,
+        detail: { by: user.id },
+      });
+    }
+  }
+
+  return sendJson(res, 200, { ok: true, flag, voided });
+}
+
+async function handleAllowlistList(req, res) {
+  await requireAdmin(req);
+  const auth = readAuthStore();
+  const names = new Map(auth.users.map((user) => [user.id, user.name]));
+  const allowlist = listAllowlist().map((item) => ({
+    ...item,
+    userName: names.get(item.userId) || '已注销用户',
+  }));
+  return sendJson(res, 200, { ok: true, allowlist });
+}
+
+async function handleAllowlistSet(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const result = await setAllowlist({
+    userId: body.userId,
+    note: body.note,
+    enabled: body.enabled !== false,
+    adminId: user.id,
+  });
+  return sendJson(res, 200, { ok: true, ...result });
+}
+
+async function handleRiskLogs(req, res, ctx) {
+  await requireAdmin(req);
+  const auth = readAuthStore();
+  const names = new Map(auth.users.map((user) => [user.id, user.name]));
+  const logs = listLogs({ limit: ctx.searchParams.get('limit') }).map((log) => ({
+    ...log,
+    userName: names.get(log.userId) || log.userId,
+  }));
+  return sendJson(res, 200, { ok: true, total: logs.length, logs });
 }
 
 const ROUTES = [
@@ -199,6 +515,20 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/threads$/, handle: handleThreads },
   { method: 'DELETE', pattern: new RegExp(`^/api/admin/threads/${ID}$`), handle: handleThreadDelete },
   { method: 'GET', pattern: /^\/api\/admin\/orders$/, handle: handleOrders },
+  { method: 'GET', pattern: /^\/api\/admin\/reports$/, handle: handleReports },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/reports/${ID}/handle$`), handle: handleReportAction },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/users/${ID}/ban$`), handle: handleUserBan },
+  { method: 'GET', pattern: new RegExp(`^/api/admin/orders/${ID}$`), handle: handleOrderArchive },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/orders/${ID}/breach$`), handle: handleOrderBreach },
+  { method: 'GET', pattern: /^\/api\/admin\/risk$/, handle: handleRiskOverview },
+  { method: 'GET', pattern: /^\/api\/admin\/risk\/penalties$/, handle: handleRiskPenalties },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/risk/penalties/${ID}/appeal$`), handle: handlePenaltyAppeal },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/risk/penalties/${ID}/revoke$`), handle: handlePenaltyRevoke },
+  { method: 'GET', pattern: /^\/api\/admin\/risk\/flags$/, handle: handleRiskFlags },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/risk/flags/${ID}$`), handle: handleRiskFlagAction },
+  { method: 'GET', pattern: /^\/api\/admin\/risk\/allowlist$/, handle: handleAllowlistList },
+  { method: 'POST', pattern: /^\/api\/admin\/risk\/allowlist$/, handle: handleAllowlistSet },
+  { method: 'GET', pattern: /^\/api\/admin\/risk\/logs$/, handle: handleRiskLogs },
 ];
 
 // 返回 true 表示请求已被管理接口接管。
@@ -223,6 +553,9 @@ export async function handleAdminRoute(req, res, pathname, searchParams = new UR
   } catch (error) {
     if (error instanceof HttpError) {
       sendJson(res, error.status, { ok: false, error: error.message });
+    } else if (isDataError(error)) {
+      console.error('[admin] 数据文件异常:', error.kind || 'unknown');
+      sendJson(res, 503, { ok: false, error: '数据文件异常，请联系管理员' });
     } else if (!res.headersSent) {
       console.error('[admin] 管理接口内部错误:', error && error.message ? error.message : 'unknown');
       sendJson(res, 500, { ok: false, error: '服务暂时不可用' });

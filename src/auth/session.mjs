@@ -4,15 +4,16 @@
 //   - token = randomBytes(32).base64url，只存 sha256(token)；
 //   - TTL 7 天；过期/被删/哈希不匹配一律按未登录；
 //   - 登录成功先删该用户旧会话再建新会话（轮换）；登出删除当前会话；
-//   - Cookie: sm_session / HttpOnly / SameSite=Lax / Path=/ / Max-Age=604800，
-//     NODE_ENV=production 时加 Secure；不设置 Domain。
+//   - Cookie: sm_session / HttpOnly / SameSite=Lax / Path=/ / Max-Age=604800；
+//     Secure 只在"这个请求确实是 HTTPS"时加（见 shouldUseSecureCookie）——
+//     以前是 NODE_ENV=production 无条件加，线上若还是 HTTP 就会「登录成功但立刻掉线」；
+//     COOKIE_SECURE=1/0 可让运维显式覆盖。
 
 import { createHash, randomBytes } from 'node:crypto';
 import { mutateStore, readStore } from './store.mjs';
 
 export const SESSION_COOKIE = 'sm_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SECURE_ENVS = new Set(['production']);
 
 export function hashToken(token) {
   return createHash('sha256').update(String(token), 'utf8').digest('hex');
@@ -85,6 +86,8 @@ export async function resolveSession(token) {
 
   const user = data.users.find((item) => item.id === session.userId);
   if (!user) return null;
+  // 封禁立即生效：不等会话过期，下一次请求就按未登录处理。
+  if (user.status === 'BANNED') return null;
 
   return { session, user };
 }
@@ -114,15 +117,37 @@ export function sessionRemainingMs(session) {
   return Math.max(0, expiresAt - Date.now());
 }
 
-export function sessionCookie(token) {
-  return buildCookie(token, Math.floor(SESSION_TTL_MS / 1000));
+export function sessionCookie(token, req) {
+  return buildCookie(token, Math.floor(SESSION_TTL_MS / 1000), shouldUseSecureCookie(req));
 }
 
-export function clearSessionCookie() {
-  return buildCookie('', 0);
+export function clearSessionCookie(req) {
+  return buildCookie('', 0, shouldUseSecureCookie(req));
 }
 
-function buildCookie(token, maxAgeSeconds) {
+// 请求本身是不是 HTTPS：直连看 socket.encrypted，反代看 X-Forwarded-Proto。
+function requestIsHttps(req) {
+  if (!req) return false;
+  if (req.socket && req.socket.encrypted) return true;
+  const proto = String((req.headers && req.headers['x-forwarded-proto']) || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+// Secure 的判定口径：
+//   1. COOKIE_SECURE=1/0 显式指定时听运维的；
+//   2. 否则跟着「这个请求是不是 HTTPS」走。
+// 不再看 NODE_ENV：线上是 HTTP 却设了 production 时，加 Secure 等于把人挡在门外。
+export function shouldUseSecureCookie(req) {
+  const explicit = String(process.env.COOKIE_SECURE || '').trim().toLowerCase();
+  if (['1', 'true', 'on', 'yes'].includes(explicit)) return true;
+  if (['0', 'false', 'off', 'no'].includes(explicit)) return false;
+  return requestIsHttps(req);
+}
+
+function buildCookie(token, maxAgeSeconds, secure) {
   const parts = [
     `${SESSION_COOKIE}=${token}`,
     'Path=/',
@@ -130,7 +155,7 @@ function buildCookie(token, maxAgeSeconds) {
     'SameSite=Lax',
     `Max-Age=${maxAgeSeconds}`,
   ];
-  if (SECURE_ENVS.has(String(process.env.NODE_ENV || ''))) parts.push('Secure');
+  if (secure) parts.push('Secure');
   return parts.join('; ');
 }
 

@@ -45,6 +45,9 @@
       .message[data-kind="ok"] { color: var(--good); }
       .switch { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
       .switch a { color: var(--accent); text-decoration: none; }
+      .forgot { margin: 10px 0 0; font-size: 13px; }
+      .forgot a { color: var(--muted); text-decoration: none; }
+      .forgot a:hover { color: var(--accent); }
     </style>
   </head>
   <body>
@@ -68,6 +71,7 @@
         </form>
 
         <p class="message" id="message" role="status" aria-live="polite"></p>
+        <p class="forgot"><a href="/forgot-password">忘记密码？</a></p>
         <p class="switch">还没有账号？<a href="/register">注册</a></p>
       </section>
     </main>

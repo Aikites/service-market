@@ -4,12 +4,20 @@
 //   - 只有 COMPLETED 的订单能评价，未完成/已取消一律拒绝；
 //   - 只有该订单的发单方与接单方能评价，且各自最多一条（orderId + fromId 唯一）；
 //   - 评分是 1–5 的整数；评论可空，最多 200 字；
-//   - 信用分 = 该用户收到的所有评价的平均分（保留 1 位小数），条数一并返回；
-//   - 没有评价的新用户返回 count=0，前端显示「暂无评价」而不是 0 分。
+//   - 信用分 = 该用户收到的「计入信用」的评价平均分（保留 1 位小数），条数一并返回；
+//   - §2.1 同一对用户 7 天内互相评价最多 1 组计入信用分：
+//       同组（同一订单、或首组 7 天内）内的评价 counted=false —— 照常展示、可作纠纷参考，但不计分；
+//   - 被后台判定刷单（voidedAt）的评价一律不计分；
+//   - 没有评价的新用户返回 count=0，前端显示「暂无评价」而不是 0 分；
+//   - §5 拉黑：拉黑之后新建的订单，被拉黑方不能评价（拉黑前的订单照常）。
 
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
+import { assertClean } from '../moderation/sensitive.mjs';
+import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { readStore as readOrderStore } from '../orders/store.mjs';
+import { flagSameIpPair, reviewBlockedBy } from '../risk/service.mjs';
+import { REVIEW_GROUP_MS } from '../risk/rules.mjs';
 import { mutateStore, newId, readStore } from './store.mjs';
 
 export const REVIEW_MAX_CHARS = 200;
@@ -65,7 +73,20 @@ export function publicReview(review, users) {
     rating: review.rating,
     comment: review.comment,
     createdAt: review.createdAt,
+    // counted=false 表示「同一对用户 7 天内重复评价」，展示但不计信用分。
+    counted: review.counted !== false,
+    voided: Boolean(review.voidedAt),
+    voidedReason: review.voidedReason || null,
   };
+}
+
+// 计入信用的评价：排除重复组与被判刷单的。
+function countable(reviews) {
+  return reviews.filter((review) => review.counted !== false && !review.voidedAt);
+}
+
+function pairKeyOf(a, b) {
+  return [a, b].sort().join('|');
 }
 
 // 把一组评价压成信用摘要：条数为 0 时 average 为 null，代表「还没有人评过」。
@@ -83,7 +104,7 @@ export function summarize(reviews) {
 export function reputationOf(userId) {
   const id = assertUserId(userId);
   const store = readStore();
-  return { userId: id, ...summarize(store.reviews.filter((review) => review.toId === id)) };
+  return { userId: id, ...summarize(countable(store.reviews.filter((review) => review.toId === id))) };
 }
 
 // 列表页批量取信用：一次读盘算出多个人的结果，避免每个订单发一次请求。
@@ -93,6 +114,7 @@ export function reputationsOf(userIds = []) {
   const byUser = new Map();
   for (const review of store.reviews) {
     if (!wanted.includes(review.toId)) continue;
+    if (review.counted === false || review.voidedAt) continue;
     const list = byUser.get(review.toId) || [];
     list.push(review);
     byUser.set(review.toId, list);
@@ -159,29 +181,123 @@ export async function submitReview({ orderId, userId, rating, comment } = {}) {
   if (charLength(text) > REVIEW_MAX_CHARS) {
     throw new HttpError(400, `评价内容不能超过 ${REVIEW_MAX_CHARS} 个字符`);
   }
+  if (text) assertClean(text, '评价内容');
 
   const isBuyer = me === order.buyerId;
+  const targetId = isBuyer ? order.providerId : order.buyerId;
+
+  // §5 拉黑联动：被拉黑方不能评价拉黑方「拉黑之后新建的单」，拉黑前的老单照常。
+  if (reviewBlockedBy({ order, reviewerId: me })) {
+    throw new HttpError(403, '对方已将你拉黑，无法评价这笔订单');
+  }
+
   const review = await mutateStore((store) => {
     if (store.reviews.some((item) => item.orderId === id && item.fromId === me)) {
       throw new HttpError(409, '你已经评价过这笔订单了');
     }
+
+    // §2.1 同一对用户 7 天内最多 1 组计入信用分：
+    //   同一订单的双方评价属于同组（都计分）；首组之后 7 天内的新评价 counted=false。
+    const at = nowIso();
+    const key = pairKeyOf(me, targetId);
+    const priorCounted = store.reviews.filter(
+      (item) =>
+        item.counted !== false &&
+        !item.voidedAt &&
+        pairKeyOf(item.fromId, item.toId) === key
+    );
+    const sameOrder = priorCounted.find((item) => item.orderId === id);
+    let counted = true;
+    let groupAt = at;
+    let groupOrderId = id;
+
+    if (!sameOrder && priorCounted.length > 0) {
+      const first = priorCounted.reduce((min, item) =>
+        Date.parse(item.groupAt || item.createdAt) < Date.parse(min.groupAt || min.createdAt) ? item : min
+      );
+      groupAt = first.groupAt || first.createdAt;
+      groupOrderId = first.orderId;
+      counted = Date.now() - Date.parse(groupAt) >= REVIEW_GROUP_MS;
+      if (counted) {
+        groupAt = at;
+        groupOrderId = id;
+      }
+    } else if (sameOrder) {
+      groupAt = sameOrder.groupAt || sameOrder.createdAt;
+      groupOrderId = sameOrder.orderId;
+    }
+
     const created = {
       id: newId('rev'),
       orderId: id,
       fromId: me,
-      toId: isBuyer ? order.providerId : order.buyerId,
+      toId: targetId,
       role: isBuyer ? 'buyer' : 'provider',
       rating: score,
       comment: text,
-      createdAt: nowIso(),
+      createdAt: at,
+      counted,
+      groupAt,
+      groupOrderId,
+      voidedAt: null,
+      voidedBy: null,
+      voidedReason: null,
     };
     store.reviews.push(created);
     return created;
   });
 
+  // §2.3 团伙识别：双方登录 IP 相同则标记待复核（不自动处罚）。
+  try {
+    const directory = userDirectory();
+    const mine = directory.get(me);
+    const peer = directory.get(targetId);
+    const ip = mine && mine.lastIp;
+    if (ip && peer && peer.lastIp && peer.lastIp === ip) {
+      await flagSameIpPair({ reviewerId: me, targetId, orderId: id, ip });
+    }
+  } catch (error) {
+    console.error('[reviews] 同 IP 标记失败:', error && error.message ? error.message : error);
+  }
+
   const users = userDirectory();
+  const reviewerName = (users.get(me) && users.get(me).name) || '对方';
+
+  // B1-5：收到评价。mergeKey = orderId，同一单只提醒一次（双方各评一次也不会重复两条）。
+  try {
+    await notify({
+      userId: targetId,
+      type: NOTIFY_TYPE.REVIEW_RECEIVED,
+      title: '收到新评价',
+      body: `${reviewerName} 给了你 ${score} 星评价${text ? `：${text.slice(0, 60)}` : ''}`,
+      link: `/orders/${id}`,
+      mergeKey: id,
+      meta: { orderId: id, rating: score },
+    });
+  } catch (error) {
+    console.error('[reviews] 评价通知写入失败:', error && error.message ? error.message : error);
+  }
+
   return {
     review: publicReview(review, users),
+    counted: review.counted,
     toReputation: reputationOf(review.toId),
   };
+}
+
+// 后台判定刷单成立：作废该订单下的全部评价（不计分），记录作废人与理由。
+export async function voidOrderReviews({ orderId, adminId = null, reason = '后台判定刷单' }) {
+  const id = assertUserId(orderId, '订单 id');
+  return mutateStore((store) => {
+    const at = nowIso();
+    let count = 0;
+    for (const review of store.reviews) {
+      if (review.orderId !== id || review.voidedAt) continue;
+      review.voidedAt = at;
+      review.voidedBy = adminId;
+      review.voidedReason = reason;
+      count += 1;
+    }
+    return { orderId: id, voided: count, at };
+  });
 }

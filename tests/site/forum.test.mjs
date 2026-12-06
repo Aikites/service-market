@@ -108,21 +108,19 @@ describe('论坛：公开读 + 登录写', () => {
     expect(response.status).toBe(404);
   });
 
-  it('forum 页面路由返回 HTML，T-001 只读接口保持不变', async () => {
+  it('forum 页面路由返回 HTML，T-001 只读接口改为仅管理员可读', async () => {
     for (const pathname of ['/forum', '/forum/new', '/forum/board/tech', '/forum/thread/thr_x']) {
       const response = await getJson(server.base, pathname);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('text/html');
     }
 
-    const bids = await getJson(server.base, '/api/bids');
-    const bidsPayload = await bids.json();
-    expect(bids.status).toBe(200);
-    expect(bidsPayload.count).toBe(3);
-    expect(Array.isArray(bidsPayload.bids)).toBe(true);
-
-    const budget = await (await getJson(server.base, '/api/budget')).json();
-    expect(budget.ok).toBe(true);
-    expect(budget.daily_max_cny).toBe(8);
+    // 这三个旧接口含预算策略/竞标/评标结果，普通访客一律 401，详见 admin.test.mjs。
+    for (const pathname of ['/api/bids', '/api/budget', '/api/bid-result']) {
+      const response = await getJson(server.base, pathname);
+      expect(response.status).toBe(401);
+      const payload = await response.json();
+      expect(payload.ok).toBe(false);
+    }
   });
 });

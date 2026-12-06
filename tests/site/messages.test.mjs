@@ -55,4 +55,27 @@ describe('私信', () => {
     const missing = await postJson(server.base, '/api/messages/with/not-a-real-user', { body: 'hi' }, a.cookie);
     expect([400, 404]).toContain(missing.status);
   });
+
+  it('连发会被限流：第 6 条 429，带 Retry-After，且不再落库', async () => {
+    const sender = await registerUser(server.base, { name: '私信刷屏' });
+    const receiver = await registerUser(server.base, { name: '被刷屏' });
+    const url = `/api/messages/with/${receiver.payload.user.id}`;
+
+    const statuses = [];
+    for (let index = 0; index < 6; index += 1) {
+      const response = await postJson(server.base, url, { body: `刷屏测试第 ${index} 条` }, sender.cookie);
+      statuses.push(response.status);
+      if (index === 5) {
+        const payload = await response.json();
+        expect(response.status).toBe(429);
+        expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+        expect(payload.retryAfter).toBeGreaterThan(0);
+      }
+    }
+
+    expect(statuses.slice(0, 5)).toEqual([201, 201, 201, 201, 201]);
+
+    const thread = await (await getJson(server.base, `/api/messages/with/${sender.payload.user.id}`, receiver.cookie)).json();
+    expect(thread.messages).toHaveLength(5);
+  });
 });

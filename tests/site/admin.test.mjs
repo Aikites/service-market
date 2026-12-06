@@ -48,4 +48,28 @@ describe('管理员接口', () => {
     expect(typeof payload.users.total).toBe('number');
     expect(typeof payload.orders.total).toBe('number');
   });
+
+  it('旧的预算/竞标/结果接口只给管理员：匿名 401，普通用户 403', async () => {
+    const user = await registerUser(server.base, { name: '看不到竞标' });
+
+    for (const path of ['/api/budget', '/api/bids', '/api/bid-result']) {
+      const anonymous = await getJson(server.base, path);
+      expect(anonymous.status).toBe(401);
+
+      const denied = await getJson(server.base, path, user.cookie);
+      expect(denied.status).toBe(403);
+      const deniedPayload = await denied.json();
+      expect(deniedPayload.ok).toBe(false);
+      expect(deniedPayload).not.toHaveProperty('bids');
+      expect(deniedPayload).not.toHaveProperty('policy');
+
+      // 管理员通过鉴权即可；旧竞标数据（tasks/chain）未随站点部署时返回固定 503。
+      const allowed = await getJson(server.base, path, adminCookie);
+      expect([200, 503]).toContain(allowed.status);
+      if (allowed.status === 503) {
+        const text = await allowed.text();
+        expect(text).not.toMatch(/tasks\/|chain\/|\.mjs/);
+      }
+    }
+  });
 });

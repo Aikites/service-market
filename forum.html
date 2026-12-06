@@ -13,6 +13,12 @@
       .shell { max-width: 1040px; margin: 0 auto; padding: 26px 18px 56px; }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
       .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+        .nav a, .nav button { padding: 7px 10px; font-size: 12px; }
+      }
       .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
       .nav a.active { border-color: var(--accent); color: var(--accent); }
       .nav a .nbadge { display: inline-flex; min-width: 17px; height: 17px; margin-left: 5px; padding: 0 5px; align-items: center; justify-content: center; border-radius: 999px; background: var(--bad); color: #2b0710; font-size: 11px; font-weight: 800; }
@@ -43,6 +49,10 @@
       .message[data-kind="error"] { color: var(--bad); }
       .message[data-kind="ok"] { color: var(--good); }
       .empty { padding: 22px 16px; color: var(--muted); font-size: 13px; }
+      .search { display: flex; gap: 8px; align-items: center; }
+      .search input { width: 200px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; }
+      .search input:focus { outline: none; border-color: var(--accent); }
+      @media (max-width: 560px) { .search input { width: 100%; } }
     </style>
   </head>
   <body>
@@ -51,8 +61,10 @@
         <div class="nav">
           <a href="/hall">发单广场</a>
           <a class="active" href="/forum">论坛</a>
+          <a href="/feed">动态</a>
           <a href="/my-orders">我的发单</a>
           <a href="/messages">私信<span class="nbadge hidden" id="nav-unread"></span></a>
+          <span data-notify-bell></span>
           <a href="/forum/new">发帖</a>
         </div>
         <div class="nav">
@@ -71,7 +83,10 @@
       <section class="panel">
         <div class="panel-head">
           <h2>最新帖子</h2>
-          <a href="/forum/new">发帖</a>
+          <div class="search">
+            <input id="search" type="search" placeholder="搜索标题或正文" maxlength="60" aria-label="搜索帖子" />
+            <a href="/forum/new">发帖</a>
+          </div>
         </div>
         <ul class="list" id="threads"></ul>
         <p class="empty hidden" id="threads-empty">还没有帖子，来发第一帖吧。</p>
@@ -119,8 +134,10 @@
           }
         }
 
-        async function loadThreads() {
-          const response = await fetch("/api/forum/threads?page=1", { headers: { accept: "application/json" } });
+        async function loadThreads(keyword) {
+          const q = String(keyword || "").trim();
+          const url = "/api/forum/threads?page=1" + (q ? "&q=" + encodeURIComponent(q) : "");
+          const response = await fetch(url, { headers: { accept: "application/json" } });
           const payload = await response.json().catch(() => ({}));
           if (!response.ok || !payload.ok) throw new Error(payload.error || "帖子加载失败");
 
@@ -130,18 +147,29 @@
             const item = el("li");
             const title = el("div", "thread-title");
             if (thread.pinned) title.appendChild(el("span", "tag pinned", "置顶"));
-            if (thread.refType === "ORDER") title.appendChild(el("span", "tag", "订单讨论"));
             const link = el("a", null, thread.title);
             link.href = "/forum/thread/" + encodeURIComponent(thread.id);
             title.appendChild(link);
             item.appendChild(title);
-            const meta =
-              thread.authorName + " · " + formatTime(thread.createdAt) + " · " +
-              thread.replyCount + " 回复 · " + thread.likeCount + " 赞";
-            item.appendChild(el("div", "meta", meta));
+            // B2-5：作者名可点击进个人主页，关注入口就从这里被发现。
+            const meta = el("div", "meta");
+            const authorLink = el("a", null, thread.authorName);
+            authorLink.href = "/u/" + encodeURIComponent(thread.authorId);
+            meta.appendChild(authorLink);
+            meta.appendChild(
+              document.createTextNode(
+                " · " + formatTime(thread.createdAt) + " · " +
+                thread.replyCount + " 回复 · " + thread.likeCount + " 赞" +
+                (thread.edited ? " · 已编辑" : "")
+              )
+            );
+            item.appendChild(meta);
             item.appendChild(el("p", "excerpt", thread.excerpt));
             list.appendChild(item);
           }
+          $("threads-empty").textContent = q
+            ? "没有找到包含「" + q + "」的帖子。"
+            : "还没有帖子，来发第一帖吧。";
           $("threads-empty").classList.toggle("hidden", payload.items.length > 0);
         }
 
@@ -193,10 +221,21 @@
           window.location.reload();
         });
 
+        // 搜索：250ms 防抖，避免每敲一个字都打一次接口。
+        let searchTimer = null;
+        $("search").addEventListener("input", function () {
+          const keyword = $("search").value;
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(function () {
+            loadThreads(keyword).catch((error) => setMessage(error.message, "error"));
+          }, 250);
+        });
+
         loadBoards().catch((error) => setMessage(error.message, "error"));
-        loadThreads().catch((error) => setMessage(error.message, "error"));
+        loadThreads("").catch((error) => setMessage(error.message, "error"));
         refreshAuth();
       })();
     </script>
+  <script src="/assets/notify.js" defer></script>
   </body>
 </html>

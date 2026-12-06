@@ -84,25 +84,30 @@ describe('论坛：回复与点赞', () => {
   });
 
   it('点赞两次切换为取消，likes 不重复', async () => {
-    const user = await registerUser(server.base);
-    const thread = await createThreadAs(user.cookie, { title: '点赞测试帖子' });
+    const author = await registerUser(server.base);
+    const liker = await registerUser(server.base);
+    const thread = await createThreadAs(author.cookie, { title: '点赞测试帖子' });
 
     const anonymous = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {});
     expect(anonymous.status).toBe(401);
 
-    const liked = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, user.cookie);
+    // 作者不能给自己的帖子点赞（服务端 400）。
+    const selfLike = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, author.cookie);
+    expect(selfLike.status).toBe(400);
+
+    const liked = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, liker.cookie);
     const likedPayload = await liked.json();
     expect(liked.status).toBe(200);
     expect(likedPayload.liked).toBe(true);
     expect(likedPayload.likeCount).toBe(1);
 
     const withCookie = await (
-      await getJson(server.base, `/api/forum/threads/${thread.id}`, user.cookie)
+      await getJson(server.base, `/api/forum/threads/${thread.id}`, liker.cookie)
     ).json();
     expect(withCookie.thread.liked).toBe(true);
     expect(withCookie.thread.likeCount).toBe(1);
 
-    const unliked = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, user.cookie);
+    const unliked = await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, liker.cookie);
     const unlikedPayload = await unliked.json();
     expect(unlikedPayload.liked).toBe(false);
     expect(unlikedPayload.likeCount).toBe(0);
@@ -113,13 +118,14 @@ describe('论坛：回复与点赞', () => {
   });
 
   it('同一用户重复点赞只保留一条记录', async () => {
-    const user = await registerUser(server.base);
-    const thread = await createThreadAs(user.cookie, { title: '重复点赞测试帖' });
+    const author = await registerUser(server.base);
+    const liker = await registerUser(server.base);
+    const thread = await createThreadAs(author.cookie, { title: '重复点赞测试帖' });
 
-    await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, user.cookie);
+    await postJson(server.base, `/api/forum/threads/${thread.id}/like`, {}, liker.cookie);
     const store = server.readForum();
     const rows = store.likes.filter((like) => like.threadId === thread.id);
     expect(rows).toHaveLength(1);
-    expect(rows[0].userId).toBe(user.payload.user.id);
+    expect(rows[0].userId).toBe(liker.payload.user.id);
   });
 });

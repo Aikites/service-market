@@ -1,7 +1,8 @@
 // src/orders/validation.mjs —— 打车式订单入参校验。
-// 金额用整数分；标题 4–80、描述 10–1000、地点 2–120、预算 ≥ 1 分（不设上限）。
+// 金额用整数分；标题 4–80、描述 10–1000、地点 2–120、预算 0.01–100 万元。
 
 import { HttpError } from '../auth/http.mjs';
+import { assertClean } from '../moderation/sensitive.mjs';
 import { isCategoryId } from './categories.mjs';
 
 export const TITLE_MIN = 4;
@@ -11,6 +12,8 @@ export const DESCRIPTION_MAX = 1000;
 export const LOCATION_MIN = 2;
 export const LOCATION_MAX = 120;
 export const PRICE_MIN_CENTS = 1;
+// 单笔上限 100 万元：校园站没有这种单，放开只会被用来刷出"9 亿元"的假单。
+export const PRICE_MAX_CENTS = 100_000_000;
 export const ORDER_ID_PATTERN = /^ord_[A-Za-z0-9_-]{4,60}$/;
 
 function text(value) {
@@ -53,14 +56,16 @@ export function validateCreateOrder(body) {
   if (charLength(location) < LOCATION_MIN || charLength(location) > LOCATION_MAX) {
     throw new HttpError(400, `地点需 ${LOCATION_MIN}–${LOCATION_MAX} 个字符`);
   }
-  // 只要求是 ≥1 分的整数金额，不再设单笔上限；
-  // Number.isSafeInteger 只是防止超出 JS 安全整数范围导致金额失真。
+  // 敏感词在建单与编辑共用这一个入口，编辑时改出来的违规文案同样会被拦下。
+  assertClean(`${title}\n${description}`, '标题或描述');
+  // 金额必须是 1 分～100 万元的整数分；Number.isSafeInteger 只是兜底防失真。
   if (
     !Number.isInteger(priceCents) ||
     priceCents < PRICE_MIN_CENTS ||
+    priceCents > PRICE_MAX_CENTS ||
     !Number.isSafeInteger(priceCents)
   ) {
-    throw new HttpError(400, '预算必须是不小于 0.01 元的金额');
+    throw new HttpError(400, '预算需在 0.01–1000000 元之间');
   }
 
   let scheduled = null;

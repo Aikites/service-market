@@ -1,0 +1,113 @@
+// src/uploads/service.mjs —— 图片上传（第二批 B2-6）。
+//
+// 设计：
+//   - 不引第三方依赖，图片以 base64 JSON 上传（前端先压缩），避免手写 multipart；
+//   - 类型白名单 jpeg/png/webp/gif，**按文件头判定扩展名**，不信任客户端 mime 与文件名；
+//   - 解码后 ≤ 2MB（UPLOAD_MAX_BYTES），每用户 10 分钟 20 张；
+//   - 文件名 = randomBytes(16).base64url + 文件头决定的扩展名，杜绝路径穿越与覆盖；
+//   - 读取走严格正则，只允许 /uploads/<name> 形态。
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HttpError } from '../auth/http.mjs';
+import { createRateLimiter } from '../messages/ratelimit.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const DEFAULT_DIR = 'data/uploads';
+
+export const MAX_IMAGE_BYTES = positiveInt(process.env.UPLOAD_MAX_BYTES, 2 * 1024 * 1024);
+// base64 膨胀 4/3，再留 1KB 给 JSON 外壳；超过这个长度连解码都不用做。
+export const MAX_PAYLOAD_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024;
+export const NAME_RE = /^[A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif)$/;
+export const URL_RE = /^\/uploads\/([A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif))$/;
+
+const MIME_BY_EXT = {
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+function positiveInt(value, fallback) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function uploadDir() {
+  const custom = process.env.UPLOAD_DIR;
+  if (typeof custom === 'string' && custom.trim()) {
+    const value = custom.trim();
+    return isAbsolute(value) ? value : resolve(process.cwd(), value);
+  }
+  return join(ROOT, DEFAULT_DIR);
+}
+
+export const uploadLimiter = createRateLimiter({
+  burstWindowMs: 60 * 1000,
+  burstLimit: 10,
+  sustainedWindowMs: 10 * 60 * 1000,
+  sustainedLimit: 20,
+  label: '上传图片',
+});
+
+// 按文件头判定真实类型；返回扩展名或 null。
+export function extensionOf(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+  if (buffer.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP') {
+    return 'webp';
+  }
+  const head = buffer.slice(0, 6).toString('ascii');
+  if (head === 'GIF87a' || head === 'GIF89a') return 'gif';
+  return null;
+}
+
+export function saveImage({ userId, data } = {}) {
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  if (typeof data !== 'string' || !data.trim()) throw new HttpError(400, '缺少图片数据');
+  if (data.length > MAX_PAYLOAD_CHARS) throw new HttpError(413, '图片不能超过 2MB');
+
+  uploadLimiter.assertAllowed(userId);
+
+  let buffer;
+  try {
+    buffer = Buffer.from(data, 'base64');
+  } catch {
+    throw new HttpError(400, '图片编码不合法');
+  }
+  if (!buffer.length) throw new HttpError(400, '图片编码不合法');
+  if (buffer.length > MAX_IMAGE_BYTES) throw new HttpError(413, '图片不能超过 2MB');
+
+  const ext = extensionOf(buffer);
+  if (!ext) throw new HttpError(400, '只支持 JPEG / PNG / WebP / GIF 图片');
+
+  const dir = uploadDir();
+  mkdirSync(dir, { recursive: true });
+  const name = `${randomBytes(16).toString('base64url')}.${ext}`;
+  writeFileSync(join(dir, name), buffer, { mode: 0o600 });
+
+  return { url: `/uploads/${name}`, bytes: buffer.length, mime: MIME_BY_EXT[ext] };
+}
+
+// 只允许读取符合命名规则的图片；不存在返回 null。
+export function readImage(name) {
+  if (typeof name !== 'string' || !NAME_RE.test(name)) return null;
+  const file = join(uploadDir(), name);
+  if (!existsSync(file)) return null;
+  try {
+    if (!statSync(file).isFile()) return null;
+    return { buffer: readFileSync(file), mime: MIME_BY_EXT[name.slice(name.lastIndexOf('.') + 1)] };
+  } catch {
+    return null;
+  }
+}
+
+// 帖子引用附图时校验：必须是本站 /uploads/ 且文件真实存在。
+export function imageExists(url) {
+  const match = typeof url === 'string' ? URL_RE.exec(url) : null;
+  if (!match) return false;
+  return existsSync(join(uploadDir(), match[1]));
+}

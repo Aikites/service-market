@@ -38,7 +38,8 @@ describe('T-004 订单创建与列表', () => {
     expect(payload.ok).toBe(true);
     expect(payload.order.status).toBe('OPEN');
     expect(payload.order.buyerId).toBeTruthy();
-    expect(payload.order.threadId).toMatch(/^thr_/);
+    // 订单与论坛分离：建单不再返回讨论帖 id。
+    expect(payload.order).not.toHaveProperty('threadId');
 
     const list = await getJson(server.base, '/api/orders?status=OPEN');
     const listPayload = await list.json();
@@ -68,9 +69,9 @@ describe('T-004 订单创建与列表', () => {
     expect(bad.status).toBe(400);
   });
 
-  it('预算不设上限，但非法时间会被拒绝', async () => {
+  it('小额订单正常放行，非法时间会被拒绝', async () => {
     const buyer = await registerUser(server.base, { name: '预算用户' });
-    // v8 起取消了单笔 ¥8 上限，大额订单应当放行。
+    // v8 起取消了单笔 ¥8 上限；v16 起补了 100 万元上限（边界见 orders-guard.test.mjs）。
     const over = await postJson(
       server.base,
       '/api/orders',

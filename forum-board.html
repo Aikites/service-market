@@ -13,6 +13,12 @@
       .shell { max-width: 1040px; margin: 0 auto; padding: 26px 18px 56px; }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
       .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+        .nav a, .nav button { padding: 7px 10px; font-size: 12px; }
+      }
       .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
       .nav a.active { border-color: var(--accent); color: var(--accent); }
       .hidden { display: none !important; }
@@ -39,6 +45,10 @@
       .message[data-kind="error"] { color: var(--bad); }
       .message[data-kind="ok"] { color: var(--good); }
       .empty { padding: 22px 16px; color: var(--muted); font-size: 13px; }
+      .search { display: flex; gap: 8px; align-items: center; }
+      .search input { width: 200px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; }
+      .search input:focus { outline: none; border-color: var(--accent); }
+      @media (max-width: 560px) { .search input { width: 100%; } }
     </style>
   </head>
   <body>
@@ -67,6 +77,10 @@
         <a class="button" id="new-thread" href="/forum/new">发帖</a>
       </div>
 
+      <div class="search" style="margin-bottom:12px">
+        <input id="search" type="search" placeholder="在本板块内搜索标题或正文" maxlength="60" aria-label="搜索本板块帖子" />
+      </div>
+
       <section class="panel">
         <ul class="list" id="threads"></ul>
         <p class="empty hidden" id="threads-empty">这个板块还没有帖子。</p>
@@ -88,6 +102,7 @@
         const slug = decodeURIComponent((window.location.pathname.split("/").filter(Boolean).pop() || ""));
         let page = 1;
         let totalPages = 1;
+        let keyword = "";
 
         function setMessage(text, kind) {
           const node = $("message");
@@ -122,7 +137,8 @@
         }
 
         async function loadThreads() {
-          const query = "board=" + encodeURIComponent(slug) + "&page=" + page;
+          const query = "board=" + encodeURIComponent(slug) + "&page=" + page +
+            (keyword ? "&q=" + encodeURIComponent(keyword) : "");
           const response = await fetch("/api/forum/threads?" + query, { headers: { accept: "application/json" } });
           const payload = await response.json().catch(() => ({}));
           if (!response.ok || !payload.ok) throw new Error(payload.error || "帖子加载失败");
@@ -136,7 +152,6 @@
             const item = el("li");
             const title = el("div", "thread-title");
             if (thread.pinned) title.appendChild(el("span", "tag pinned", "置顶"));
-            if (thread.refType === "ORDER") title.appendChild(el("span", "tag", "订单讨论"));
             const link = el("a", null, thread.title);
             link.href = "/forum/thread/" + encodeURIComponent(thread.id);
             title.appendChild(link);
@@ -149,6 +164,9 @@
             list.appendChild(item);
           }
 
+          $("threads-empty").textContent = keyword
+            ? "本板块没有找到包含「" + keyword + "」的帖子。"
+            : "这个板块还没有帖子。";
           $("threads-empty").classList.toggle("hidden", payload.items.length > 0);
           $("page-info").textContent = "第 " + page + " / " + totalPages + " 页 · 共 " + payload.total + " 帖";
           $("prev").disabled = page <= 1;
@@ -169,6 +187,17 @@
           if (page >= totalPages) return;
           page += 1;
           reload();
+        });
+
+        // 板块内搜索：输入即搜（防抖），搜索时回到第 1 页。
+        let searchTimer = null;
+        $("search").addEventListener("input", function () {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(function () {
+            keyword = $("search").value.trim();
+            page = 1;
+            reload();
+          }, 250);
         });
 
         async function refreshAuth() {

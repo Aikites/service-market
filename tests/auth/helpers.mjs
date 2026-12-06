@@ -27,6 +27,9 @@ export async function startServer(extraEnv = {}) {
     PORT: '0',
     NODE_ENV: 'test',
     AUTH_DATA_FILE: dataFile,
+    // 注册会触发验证邮件；测试必须落到临时目录，否则会在仓库 data/outbox 里堆邮件。
+    MAIL_OUTBOX_DIR: join(dir, 'outbox'),
+    UPLOAD_DIR: join(dir, 'uploads'),
     ADMIN_EMAIL: '',
     ADMIN_PASSWORD: '',
     ...extraEnv,

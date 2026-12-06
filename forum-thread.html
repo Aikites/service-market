@@ -13,6 +13,12 @@
       .shell { max-width: 900px; margin: 0 auto; padding: 26px 18px 56px; }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
       .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+        .nav a, .nav button { padding: 7px 10px; font-size: 12px; }
+      }
       .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
       .nav a.active { border-color: var(--accent); color: var(--accent); }
       .hidden { display: none !important; }
@@ -34,6 +40,17 @@
         background: var(--soft); color: var(--text); font: inherit; resize: vertical;
       }
       textarea:focus { outline: 2px solid rgba(56, 189, 248, 0.45); outline-offset: 1px; }
+      input[type="text"] {
+        width: 100%; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line);
+        border-radius: 10px; background: var(--soft); color: var(--text); font: inherit;
+      }
+      input[type="text"]:focus { outline: 2px solid rgba(56, 189, 248, 0.45); outline-offset: 1px; }
+      .edit-form { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+      .reply-actions { margin-top: 6px; }
+      .link-btn { padding: 4px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--soft); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+      .reply-edit-form { margin-top: 8px; }
+      .shots { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      .shots img { width: 132px; height: 132px; object-fit: cover; border: 1px solid var(--line); border-radius: 10px; display: block; }
       .submit { margin-top: 10px; padding: 9px 14px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #67e8f9, #38bdf8); color: #04121d; font: inherit; font-weight: 700; cursor: pointer; }
       .submit:disabled { opacity: 0.55; cursor: not-allowed; }
       .message { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
@@ -51,8 +68,10 @@
         <div class="nav">
           <a href="/hall">发单广场</a>
           <a class="active" href="/forum">论坛</a>
+          <a href="/feed">动态</a>
           <a href="/my-orders">我的发单</a>
           <a href="/messages">私信</a>
+          <span data-notify-bell></span>
           <a href="/forum/new">发帖</a>
         </div>
         <div class="nav">
@@ -67,10 +86,21 @@
         <h1 id="thread-title">正在加载…</h1>
         <div class="meta" id="thread-meta"></div>
         <div class="body" id="thread-content"></div>
+        <div class="shots hidden" id="thread-images"></div>
+        <form class="edit-form hidden" id="thread-edit-form">
+          <input type="text" id="edit-title" maxlength="80" placeholder="标题（4–80 字）" />
+          <textarea id="edit-content" maxlength="5000" placeholder="正文（10–5000 字）"></textarea>
+          <div class="actions" style="border: 0; padding: 0; margin-top: 10px">
+            <button class="submit" type="submit" id="edit-save" style="margin-top: 0">保存修改</button>
+            <button type="button" id="edit-cancel">取消</button>
+          </div>
+        </form>
         <div class="actions">
           <button id="like" type="button">赞 <span id="like-count">0</span></button>
           <a id="board-link" href="/forum">返回板块</a>
           <a class="hidden" id="dm-author" href="/messages">私信作者</a>
+          <button class="danger hidden" id="report" type="button">举报本帖</button>
+          <button class="hidden" id="edit-thread" type="button">编辑</button>
           <button class="danger hidden" id="delete" type="button">删除本帖</button>
         </div>
       </section>
@@ -131,30 +161,58 @@
 
         function renderThread(thread) {
           current = thread;
+          // 重新渲染时收起编辑态（保存成功后会走一次 reload）。
+          endThreadEdit();
           document.title = thread.title + " · 论坛";
           $("thread-title").textContent = thread.title;
           $("thread-content").textContent = thread.content;
 
-          const meta = [
-            thread.authorName,
+          // 附图：点开新窗口看原图；地址已在服务端校验为本站 /uploads/。
+          const shots = $("thread-images");
+          shots.textContent = "";
+          for (const url of thread.images || []) {
+            const link = el("a", "shot");
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener";
+            const img = document.createElement("img");
+            img.src = url;
+            img.alt = "帖子附图";
+            img.loading = "lazy";
+            link.appendChild(img);
+            shots.appendChild(link);
+          }
+          shots.classList.toggle("hidden", !(thread.images || []).length);
+
+          const metaNode = $("thread-meta");
+          metaNode.textContent = "";
+          const authorLink = el("a", null, thread.authorName);
+          authorLink.href = "/u/" + encodeURIComponent(thread.authorId);
+          metaNode.appendChild(authorLink);
+          const rest = [
             formatTime(thread.createdAt),
             thread.boardName,
             thread.replyCount + " 回复",
             thread.likeCount + " 赞",
           ];
-          if (thread.refType && thread.refId) meta.push(thread.refType + " " + thread.refId);
-          $("thread-meta").textContent = meta.join(" · ");
+          if (thread.edited) rest.push("已编辑");
+          metaNode.appendChild(document.createTextNode(" · " + rest.join(" · ")));
 
           $("board-link").href = "/forum/board/" + encodeURIComponent(thread.boardSlug);
           $("like-count").textContent = thread.likeCount;
           $("like").classList.toggle("liked", Boolean(thread.liked));
+          // 自己的帖子不显示点赞（服务端也会拒绝，前端先隐藏避免无意义点击）。
+          $("like").classList.toggle("hidden", Boolean(me && me.id === thread.authorId));
           $("delete").classList.toggle("hidden", !me || me.id !== thread.authorId);
+          // 限时编辑：仅在服务端返回 canEdit=true（作者且未超窗口）时显示。
+          $("edit-thread").classList.toggle("hidden", !thread.canEdit);
 
-          // 私信作者：登录且不是自己的帖子时显示。
+          // 私信作者 / 举报：登录且不是自己的帖子时显示。
           const dm = $("dm-author");
           const canDm = Boolean(me && thread.authorId && me.id !== thread.authorId);
           dm.classList.toggle("hidden", !canDm);
           if (canDm) dm.href = "/messages?with=" + encodeURIComponent(thread.authorId);
+          $("report").classList.toggle("hidden", !canDm);
         }
 
         function renderReplies(replies) {
@@ -166,10 +224,24 @@
           container.textContent = "";
           for (const reply of replies.items) {
             const item = el("div", "reply");
-            item.appendChild(
-              el("div", "meta", "#" + reply.id.slice(-6) + " · " + reply.authorName + " · " + formatTime(reply.createdAt))
-            );
+            const metaText =
+              "#" + reply.id.slice(-6) + " · " + reply.authorName + " · " + formatTime(reply.createdAt) +
+              (reply.edited ? " · 已编辑" : "");
+            item.appendChild(el("div", "meta", metaText));
             item.appendChild(el("div", "body", reply.content));
+
+            // 回复的限时编辑：只有作者且窗口内可编辑，单条内联展开。
+            if (reply.canEdit) {
+              const actions = el("div", "reply-actions");
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "link-btn";
+              button.textContent = "编辑";
+              button.addEventListener("click", () => startReplyEdit(item, reply));
+              actions.appendChild(button);
+              item.appendChild(actions);
+            }
+
             container.appendChild(item);
           }
 
@@ -179,8 +251,111 @@
           $("next").disabled = page >= totalPages;
         }
 
-        async function loadThread() {
-          const response = await fetch(
+        // ---------- 限时编辑（B2-3） ----------
+
+        function endThreadEdit() {
+          $("thread-edit-form").classList.add("hidden");
+          $("thread-title").classList.remove("hidden");
+          $("thread-content").classList.remove("hidden");
+        }
+
+        function startThreadEdit() {
+          if (!current) return;
+          $("edit-title").value = current.title || "";
+          $("edit-content").value = current.content || "";
+          $("thread-title").classList.add("hidden");
+          $("thread-content").classList.add("hidden");
+          $("thread-edit-form").classList.remove("hidden");
+          $("edit-title").focus();
+        }
+
+        async function saveThreadEdit(event) {
+          event.preventDefault();
+          const title = $("edit-title").value.trim();
+          const content = $("edit-content").value.trim();
+          try {
+            const response = await fetch("/api/forum/threads/" + encodeURIComponent(threadId), {
+              method: "PATCH",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ title, content }),
+            });
+            if (response.status === 401) {
+              gotoLogin();
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "保存失败", "error");
+              return;
+            }
+            setMessage("修改已保存", "ok");
+            await loadThread();
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          }
+        }
+
+        function startReplyEdit(item, reply) {
+          if (item.querySelector(".reply-edit-form")) return;
+          const form = el("form", "reply-edit-form");
+          const area = el("textarea");
+          area.value = reply.content || "";
+          area.maxLength = 2000;
+          area.rows = 3;
+          const actions = el("div", "actions");
+          actions.style.border = "0";
+          actions.style.padding = "0";
+          actions.style.marginTop = "8px";
+
+          const save = el("button", "submit", "保存");
+          save.type = "submit";
+          save.style.marginTop = "0";
+          const cancel = el("button", null, "取消");
+          cancel.type = "button";
+          const tip = el("p", "message");
+          tip.style.margin = "6px 0 0";
+
+          actions.appendChild(save);
+          actions.appendChild(cancel);
+          form.appendChild(area);
+          form.appendChild(actions);
+          form.appendChild(tip);
+
+          cancel.addEventListener("click", () => form.remove());
+          form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            save.disabled = true;
+            try {
+              const response = await fetch("/api/forum/replies/" + encodeURIComponent(reply.id), {
+                method: "PATCH",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ content: area.value.trim() }),
+              });
+              if (response.status === 401) {
+                gotoLogin();
+                return;
+              }
+              const payload = await response.json().catch(() => ({}));
+              if (!response.ok || !payload.ok) {
+                tip.textContent = payload.error || "保存失败";
+                tip.dataset.kind = "error";
+                return;
+              }
+              setMessage("回复已更新", "ok");
+              await loadThread();
+            } catch {
+              tip.textContent = "网络错误，请稍后再试";
+              tip.dataset.kind = "error";
+            } finally {
+              save.disabled = false;
+            }
+          });
+
+          item.appendChild(form);
+          area.focus();
+        }
+
+        async function loadThread() {          const response = await fetch(
             "/api/forum/threads/" + encodeURIComponent(threadId) + "?page=" + page,
             { headers: { accept: "application/json" } }
           );
@@ -293,7 +468,32 @@
           }
         }
 
+        async function reportThread() {
+          const input = window.prompt("请填写举报理由（2–200 字），例如：广告刷屏 / 人身攻击", "");
+          if (input === null) return;
+          const reason = input.trim();
+          if (reason.length < 2) { setMessage("举报理由至少 2 个字", "error"); return; }
+
+          try {
+            const response = await fetch("/api/forum/threads/" + encodeURIComponent(threadId) + "/report", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ reason }),
+            });
+            if (response.status === 401) { gotoLogin(); return; }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "举报失败", "error");
+              return;
+            }
+            setMessage("举报已提交，管理员会尽快处理", "ok");
+          } catch {
+            setMessage("网络异常，请稍后重试。", "error");
+          }
+        }
+
         $("like").addEventListener("click", toggleLike);
+        $("report").addEventListener("click", reportThread);
         $("delete").addEventListener("click", removeThread);
         $("reply-form").addEventListener("submit", submitReply);
         $("prev").addEventListener("click", function () {
@@ -320,6 +520,10 @@
         });
 
         // 先确定当前用户，再渲染帖子，保证「删除本帖」只在作者可见。
+        $("edit-thread").addEventListener("click", startThreadEdit);
+        $("edit-cancel").addEventListener("click", endThreadEdit);
+        $("thread-edit-form").addEventListener("submit", saveThreadEdit);
+
         refreshAuth().then(function () {
           return loadThread();
         }).catch(function (error) {
@@ -327,5 +531,6 @@
         });
       })();
     </script>
+  <script src="/assets/notify.js" defer></script>
   </body>
 </html>

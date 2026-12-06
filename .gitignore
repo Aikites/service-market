@@ -22,6 +22,8 @@ scope/integrity-report.json
 
 # ---- 认证运行期数据（用户 / 会话，禁止入库）----
 data/
+# 备份包含同样的用户数据，同样不入库
+backups/
 
 # ---- Prisma ----
 prisma/migrations/*.db
@@ -38,6 +40,10 @@ Thumbs.db
 
 # ---- 工作树 ----
 .worktrees/
+
+# ---- 部署产物 ----
+# deploy/ 只放本地打包与线上核对截图（app-*.tar.gz、_*.png），一律不入库
+deploy/
 
 
 # 本地 tunnel 二进制，不入库

@@ -13,6 +13,11 @@
       h1 { margin:0 0 6px; font-size:30px; }
       .muted { color:var(--muted); font-size:13px; }
       .nav { display:flex; gap:8px; flex-wrap:wrap; margin:18px 0 22px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+      }
       a { color:var(--accent); text-decoration:none; }
       .button { display:inline-flex; padding:8px 13px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); text-decoration:none; font-size:13px; cursor:pointer; }
       .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
@@ -26,12 +31,15 @@
       .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
       .badge[data-status="COMPLETED"] { color:var(--good); background:rgba(52,211,153,.14); }
       .badge[data-status="CANCELLED"] { color:var(--bad); background:rgba(251,113,133,.14); }
+      .badge[data-status="BUYER_BREACH"], .badge[data-status="PROVIDER_BREACH"] { color:var(--bad); background:rgba(251,113,133,.2); }
       .message { min-height:20px; font-size:13px; color:var(--muted); }
       .message[data-kind="error"] { color:var(--bad); }
       .message[data-kind="ok"] { color:var(--good); }
       .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
       .owner-tip { margin:12px 0 0; padding:10px 12px; border:1px dashed rgba(56,189,248,.35); border-radius:10px; color:var(--muted); font-size:12px; }
       .owner-tip.lock { border-color:rgba(251,191,36,.45); background:rgba(251,191,36,.07); color:var(--warn); }
+      .trace { margin:12px 0 0; padding:10px 12px; border:1px solid rgba(251,113,133,.35); border-radius:10px; background:rgba(251,113,133,.07); color:#fda4af; font-size:12.5px; display:grid; gap:3px; }
+      .trace[data-tone="warn"] { border-color:rgba(251,191,36,.38); background:rgba(251,191,36,.07); color:var(--warn); }
       form.edit { display:grid; gap:12px; margin-top:16px; padding:15px; border:1px dashed rgba(56,189,248,.45); border-radius:12px; background:rgba(56,189,248,.07); }
       form.edit label { display:grid; gap:5px; color:var(--muted); font-size:12px; }
       form.edit input, form.edit textarea, form.edit select { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; }
@@ -80,6 +88,7 @@
       (function () {
         const STATUS_TEXT = {
           OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+          BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
         const $ = (id) => document.getElementById(id);
         const orderId = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
@@ -230,6 +239,45 @@
           return '<button class="button ' + (extraClass || "") + '" data-action="' + action + '" type="button">' + label + "</button>";
         }
 
+        // 取消/违约痕迹：只有当事人看得到明细（原因可能涉及双方沟通细节）。
+        function traceLines() {
+          if (!currentUser) return [];
+          const participant = order.buyerId === currentUser.id || order.providerId === currentUser.id;
+          if (!participant) return [];
+          const lines = [];
+          if (order.frozen) {
+            lines.push(order.status === "BUYER_BREACH" ? "已判定发单方违约，订单冻结" : "已判定接单方违约，订单冻结");
+            if (order.breachNote) lines.push("判定说明：" + order.breachNote);
+            if (order.breachAt) lines.push("时间：" + dateText(order.breachAt));
+          }
+          if (order.status === "CANCELLED") {
+            let head = { BUYER: "发单方取消", PROVIDER: "接单人退出", SYSTEM: "系统自动处理" }[order.cancelledBy] || "订单已取消";
+            if (order.providerAbandoned) head = "接单人中途退出（记一次违约）";
+            if (order.autoClosed) head = "超时未接单，系统自动关闭";
+            if (order.bannedBuyer) head = "发单方账号已被封禁，订单关闭";
+            if (order.providerBanned) head = "接单人账号已被封禁";
+            lines.push(head);
+            if (order.cancelReason) lines.push("原因：" + order.cancelReason);
+            if (order.cancelledAt) lines.push("时间：" + dateText(order.cancelledAt));
+          }
+          if (order.releaseCount > 0) {
+            const word = order.autoReleased ? "被系统自动释放 " : "被放弃 ";
+            lines.push(word + order.releaseCount + " 次" + (order.lastProviderName && order.lastProviderName !== "用户" ? "（上一任：" + order.lastProviderName + "）" : ""));
+          }
+          if (order.releaseReason && order.status !== "CANCELLED") lines.push("上次释放原因：" + order.releaseReason);
+          if (order.autoReleased) lines.push("接单超时未开始，已自动释放回大厅");
+          return lines;
+        }
+
+        function traceBlock() {
+          const lines = traceLines();
+          if (!lines.length) return "";
+          const tone = order.frozen || order.status === "CANCELLED" ? "bad" : "warn";
+          return '<div class="trace" data-tone="' + tone + '">'
+            + lines.map((line) => "<span>" + escapeHtml(line) + "</span>").join("")
+            + "</div>";
+        }
+
         function editForm() {
           return '<form class="edit" id="edit-form">'
             + '<label>标题<input name="title" maxlength="80" value="' + escapeHtml(order.title) + '" required /></label>'
@@ -239,7 +287,7 @@
             + '<label>地点<input name="location" maxlength="120" value="' + escapeHtml(order.location) + '" required /></label>'
             + '</div>'
             + '<div class="row">'
-            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
+            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" max="1000000" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
             + '<label>期望时间<input name="scheduledAt" type="datetime-local" value="' + escapeHtml(toLocalInput(order.scheduledAt)) + '" /></label>'
             + '</div>'
             + '<div class="actions" style="margin-top:4px"><button class="button primary" type="submit">保存修改</button>'
@@ -255,9 +303,13 @@
           const actions = [];
 
           if (order.status === "OPEN" && !mine) actions.push(actionButton("接单", "claim", "primary"));
-          if (order.status === "CLAIMED" && provider) actions.push(actionButton("开始服务", "start", "primary"));
+          if (order.status === "CLAIMED" && provider) {
+            actions.push(actionButton("开始服务", "start", "primary"));
+            actions.push(actionButton("放弃接单", "release", "danger"));
+          }
           if (order.status === "IN_PROGRESS" && mine) actions.push(actionButton("确认完成", "complete", "primary"));
-          if ((order.status === "OPEN" || order.status === "CLAIMED") && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
+          if (order.status === "IN_PROGRESS" && provider) actions.push(actionButton("中途退出", "release", "danger"));
+          if (["OPEN", "CLAIMED", "IN_PROGRESS"].includes(order.status) && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
           if (canEdit) actions.push(actionButton(editing ? "收起编辑" : "编辑订单", "toggle-edit"));
           if ((order.status === "OPEN" || order.status === "CANCELLED") && mine) actions.push(actionButton("删除订单", "delete", "danger"));
 
@@ -284,7 +336,7 @@
             + '<span class="tag">发布于 ' + escapeHtml(dateText(order.createdAt)) + "</span>"
             + (order.updatedAt ? '<span class="tag">更新于 ' + escapeHtml(dateText(order.updatedAt)) + "</span>" : "")
             + "</div>"
-            + (order.threadId ? '<p style="margin:14px 0 0"><a class="button" href="/forum/thread/' + encodeURIComponent(order.threadId) + '">去订单讨论帖</a></p>' : "")
+            + traceBlock()
             + (mine
               ? (canEdit
                 ? '<p class="owner-tip">这是你发布的订单：只有你能编辑或删除它，其他人只能查看和接单。</p>'
@@ -388,8 +440,31 @@
             window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
             return;
           }
-          if (action === "cancel" && !window.confirm("确认取消这个订单？")) return;
-          if (action === "delete" && !window.confirm("删除后订单不再显示，帖子也会一起隐藏，确认删除？")) return;
+
+          let reason = null;
+          if (action === "cancel") {
+            const inProgress = order.status === "IN_PROGRESS";
+            const input = window.prompt(
+              inProgress
+                ? "订单已开始服务，取消必须填写原因（至少 2 个字）："
+                : "取消原因（可留空）：",
+              inProgress ? "" : "发单方取消"
+            );
+            if (input === null) return;
+            reason = input.trim();
+            if (inProgress && reason.length < 2) { setMessage("请填写至少 2 个字的取消原因", "error"); return; }
+          }
+          if (action === "release") {
+            if (order.status === "IN_PROGRESS") {
+              const input = window.prompt("订单已开始服务，中途退出会记为一次违约。请填写退出原因（至少 2 个字）：", "");
+              if (input === null) return;
+              reason = input.trim();
+              if (reason.length < 2) { setMessage("请填写至少 2 个字的退出原因", "error"); return; }
+            } else if (!window.confirm("放弃后订单会回到大厅，其他人可以继续接。确认放弃？")) {
+              return;
+            }
+          }
+          if (action === "delete" && !window.confirm("删除后订单不再显示，确认删除？")) return;
 
           const url = action === "delete"
             ? "/api/orders/" + encodeURIComponent(orderId)
@@ -399,7 +474,9 @@
             : {
                 method: "POST",
                 headers: { "content-type": "application/json", accept: "application/json" },
-                body: action === "cancel" ? JSON.stringify({ reason: "发单方取消" }) : "{}",
+                body: action === "cancel" || action === "release"
+                  ? JSON.stringify({ reason: reason || "" })
+                  : "{}",
               };
 
           setMessage("处理中…");

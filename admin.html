@@ -100,6 +100,8 @@
         <button type="button" data-tab="users">用户</button>
         <button type="button" data-tab="threads">帖子</button>
         <button type="button" data-tab="orders">订单</button>
+        <button type="button" data-tab="reports">举报<span id="report-badge"></span></button>
+        <button type="button" data-tab="risk">风控<span id="risk-badge"></span></button>
       </nav>
 
       <!-- 概览 -->
@@ -139,6 +141,7 @@
             <div class="item"><dt>已完成</dt><dd id="ov-done">—</dd></div>
             <div class="item"><dt>已取消</dt><dd id="ov-cancel">—</dd></div>
             <div class="item"><dt>已删除</dt><dd id="ov-order-deleted">—</dd></div>
+            <div class="item"><dt>待处理举报</dt><dd id="ov-reports">—</dd></div>
           </dl>
           <p class="message" id="overview-message" role="status" aria-live="polite"></p>
           <div class="actions">
@@ -160,7 +163,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>称呼</th><th>邮箱</th><th>角色</th><th>帖子</th><th>发单</th><th>注册时间</th><th>操作</th></tr>
+                <tr><th>称呼</th><th>邮箱</th><th>角色</th><th>状态</th><th>帖子</th><th>发单</th><th>注册时间</th><th>操作</th></tr>
               </thead>
               <tbody id="user-rows"></tbody>
             </table>
@@ -211,12 +214,116 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>标题</th><th>发单方</th><th>服务商</th><th>价格</th><th>状态</th><th>创建时间</th><th>讨论帖</th></tr>
+                <tr><th>标题</th><th>发单方</th><th>服务商</th><th>价格</th><th>状态</th><th>创建时间</th><th>操作</th></tr>
               </thead>
               <tbody id="order-rows"></tbody>
             </table>
           </div>
+          <button class="mini hidden" id="order-more" type="button" style="margin-top:10px">加载更多</button>
           <p class="message" id="orders-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 举报 -->
+      <div data-panel="reports" class="hidden">
+        <section class="panel">
+          <h2>举报处理</h2>
+          <div class="filters">
+            <select id="report-status">
+              <option value="OPEN">待处理</option>
+              <option value="RESOLVED">已处理</option>
+              <option value="DISMISSED">已驳回</option>
+              <option value="ALL">全部</option>
+            </select>
+            <button class="mini" id="report-reload" type="button">刷新</button>
+            <span class="muted" id="report-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>类型</th><th>对象</th><th>举报人</th><th>理由</th><th>时间</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="report-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="reports-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 风控 -->
+      <div data-panel="risk" class="hidden">
+        <section class="panel">
+          <h2>风控总览</h2>
+          <div class="filters">
+            <span class="muted" id="risk-summary">读取中…</span>
+            <button class="mini" id="risk-reload" type="button">刷新</button>
+          </div>
+          <h3>待复核标记（疑似刷量 / 同 IP 关联）</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>类型</th><th>账号</th><th>订单</th><th>详情</th><th>时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="risk-flag-rows"></tbody>
+            </table>
+          </div>
+          <button class="mini hidden" id="risk-flag-more" type="button" style="margin-top:10px">加载更多</button>
+          <p class="message" id="risk-flag-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="panel">
+          <h2>处罚与申诉</h2>
+          <div class="filters">
+            <select id="risk-penalty-status">
+              <option value="ALL">全部状态</option>
+              <option value="ACTIVE">生效中</option>
+              <option value="PENDING">待复核</option>
+              <option value="REVOKED">已撤销</option>
+            </select>
+            <button class="mini" id="risk-penalty-reload" type="button">刷新</button>
+            <span class="muted" id="risk-penalty-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>账号</th><th>规则</th><th>说明</th><th>触发时间</th><th>限制至</th><th>状态</th><th>申诉</th><th>操作</th></tr>
+              </thead>
+              <tbody id="risk-penalty-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="risk-penalty-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="panel">
+          <h2>风控白名单</h2>
+          <p class="muted">白名单只豁免计数与限制，不豁免订单留档与投诉受理。</p>
+          <div class="filters">
+            <input id="allow-user" placeholder="用户 id（usr_ 开头）" />
+            <input id="allow-note" placeholder="备注，如：官方测试号" />
+            <button class="mini" id="allow-add" type="button">加入白名单</button>
+            <span class="muted" id="allow-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>账号</th><th>备注</th><th>加入时间</th><th>操作</th></tr></thead>
+              <tbody id="allow-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="allow-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="panel">
+          <h2>风控日志</h2>
+          <div class="filters">
+            <button class="mini" id="log-reload" type="button">刷新</button>
+            <span class="muted" id="log-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>时间</th><th>账号</th><th>规则</th><th>详情</th></tr></thead>
+              <tbody id="log-rows"></tbody>
+            </table>
+          </div>
         </section>
       </div>
     </div>
@@ -227,7 +334,22 @@
         const STATUS_TEXT = {
           OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中",
           COMPLETED: "已完成", CANCELLED: "已取消", DELETED: "已删除", PUBLISHED: "正常",
+          BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
+        const PENALTY_TEXT = {
+          PROVIDER_RELEASE: "主动放弃接单",
+          PROVIDER_BREACH: "接单方违约",
+          BUYER_BREACH: "发单方违约",
+          CREATE_REVOKE: "秒建秒撤预警",
+          FAKE_REVIEW: "刷单处置",
+        };
+        const SCOPE_TEXT = { CREATE: "限发单", CLAIM: "限接单", CREDIT: "信用处置" };
+        const PENALTY_STATUS_TEXT = { ACTIVE: "生效中", PENDING: "待复核", REVOKED: "已撤销" };
+        const APPEAL_STATUS_TEXT = { NONE: "—", PENDING: "待复核", ACCEPTED: "已撤销", REJECTED: "已驳回" };
+        const FLAG_TEXT = { SUSPECT_FAST: "疑似刷量", SAME_IP: "同 IP 关联" };
+        const FLAG_STATUS_TEXT = { PENDING: "待处理", CONFIRMED: "已确认", PASSED: "已放行" };
+        const REPORT_KIND_TEXT = { THREAD: "帖子", USER: "用户" };
+        const REPORT_STATUS_TEXT = { OPEN: "待处理", RESOLVED: "已处理", DISMISSED: "已驳回" };
         let me = null;
 
         function setMessage(el, text, kind) {
@@ -260,6 +382,40 @@
           td.textContent = text;
           tr.appendChild(td);
           return tr;
+        }
+
+        function miniButton(text, onClick) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "mini";
+          button.textContent = text;
+          button.style.marginRight = "6px";
+          button.addEventListener("click", onClick);
+          return button;
+        }
+
+        // §4 违约判定：订单冻结、只改状态，订单与聊天/评价全部留档。
+        async function breachOrder(order, who) {
+          const label = who === "BUYER" ? "发单方" : "接单方";
+          const name = who === "BUYER" ? order.buyerName : order.providerName;
+          if (!window.confirm("确认判定「" + (name || "该用户") + "」" + label + "违约？订单将冻结且不可删除。")) return;
+          const note = window.prompt("填写判定依据（会写入订单留档，可留空）", "") || "";
+          try {
+            const data = await api("/api/admin/orders/" + encodeURIComponent(order.id) + "/breach", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ responsibility: who, note }),
+            });
+            const risk = data.risk || {};
+            const tail = risk.until
+              ? "，当日第 " + risk.dayCount + " 次，限制至 " + formatDate(risk.until)
+              : "，当日第 " + risk.dayCount + " 次（未达限制阈值）";
+            setMessage($("orders-message"), "已判定" + label + "违约" + tail, "ok");
+            loadOrders();
+            loadOverview();
+          } catch (error) {
+            setMessage($("orders-message"), error.message, "error");
+          }
         }
 
         function tagCell(text, dataKey, value) {
@@ -323,6 +479,9 @@
             $("ov-done").textContent = byStatus.COMPLETED || 0;
             $("ov-cancel").textContent = byStatus.CANCELLED || 0;
             $("ov-order-deleted").textContent = data.orders.deleted || 0;
+            const openReports = (data.reports && data.reports.open) || 0;
+            $("ov-reports").textContent = openReports;
+            $("report-badge").textContent = openReports ? " (" + openReports + ")" : "";
             setMessage($("overview-message"), "", "");
           } catch (error) {
             setMessage($("overview-message"), error.message, "error");
@@ -344,7 +503,7 @@
           $("user-count").textContent = "共 " + list.length + " 人";
 
           if (list.length === 0) {
-            tbody.appendChild(emptyRow(7, keyword ? "没有匹配的用户" : "还没有注册用户"));
+            tbody.appendChild(emptyRow(8, keyword ? "没有匹配的用户" : "还没有注册用户"));
             return;
           }
 
@@ -353,6 +512,7 @@
             tr.appendChild(cell(user.name || "—"));
             tr.appendChild(cell(user.email || "—"));
             tr.appendChild(tagCell(user.role, "role", user.role));
+            tr.appendChild(tagCell(user.status === "BANNED" ? "已封禁" : "正常", "status", user.status || "ACTIVE"));
 
             const threads = cell(String(user.threadCount), "num");
             const orders = cell(String(user.orderCount), "num");
@@ -364,12 +524,20 @@
             if (me && user.id === me.id) {
               opCell.appendChild(document.createTextNode("（本人）"));
             } else {
-              const button = document.createElement("button");
-              button.type = "button";
-              button.className = "mini";
-              button.textContent = user.role === "ADMIN" ? "降为普通用户" : "设为管理员";
-              button.addEventListener("click", () => changeRole(user, button));
-              opCell.appendChild(button);
+              const roleButton = document.createElement("button");
+              roleButton.type = "button";
+              roleButton.className = "mini";
+              roleButton.textContent = user.role === "ADMIN" ? "降为普通用户" : "设为管理员";
+              roleButton.addEventListener("click", () => changeRole(user, roleButton));
+              opCell.appendChild(roleButton);
+
+              const banButton = document.createElement("button");
+              banButton.type = "button";
+              banButton.className = "mini danger";
+              banButton.textContent = user.status === "BANNED" ? "解除封禁" : "封禁";
+              banButton.style.marginLeft = "6px";
+              banButton.addEventListener("click", () => toggleBan(user, banButton));
+              opCell.appendChild(banButton);
             }
             tr.appendChild(opCell);
             tbody.appendChild(tr);
@@ -407,6 +575,35 @@
             setMessage($("users-message"), "", "");
           } catch (error) {
             setMessage($("users-message"), error.message, "error");
+          }
+        }
+
+        async function toggleBan(user, button) {
+          const banning = user.status !== "BANNED";
+          let reason = "";
+          if (banning) {
+            const input = window.prompt("封禁「" + (user.name || user.email) + "」的原因（可留空）：", "");
+            if (input === null) return;
+            reason = input.trim();
+          } else if (!window.confirm("解除封禁后该用户可以重新登录并发帖发单，确认？")) {
+            return;
+          }
+
+          button.disabled = true;
+          setMessage($("users-message"), "提交中…", "");
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(user.id) + "/ban", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ banned: banning, reason }),
+            });
+            setMessage($("users-message"), (banning ? "已封禁：" : "已解封：") + (user.name || user.email), "ok");
+            await loadUsers();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("users-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
           }
         }
 
@@ -482,17 +679,30 @@
           }
         }
 
-        async function loadOrders() {
+        // 分页：offset 累加，total 用服务端「过滤后的总数」，不是当前页长度。
+        const ORDERS_PAGE = 50;
+        let ordersOffset = 0;
+        let ordersHasMore = false;
+
+        async function loadOrders(append) {
           setMessage($("orders-message"), "读取中…", "");
           const status = $("order-status").value;
+          const offset = append === true ? ordersOffset : 0;
           try {
-            const data = await api("/api/admin/orders?status=" + encodeURIComponent(status));
+            const data = await api(
+              "/api/admin/orders?status=" + encodeURIComponent(status) + "&limit=" + ORDERS_PAGE + "&offset=" + offset
+            );
             const tbody = $("order-rows");
-            tbody.textContent = "";
-            $("order-count").textContent = "共 " + data.total + " 单";
+            if (append !== true) tbody.textContent = "";
+            ordersOffset = offset + data.orders.length;
+            ordersHasMore = data.hasMore === true;
+            $("order-count").textContent =
+              "共 " + data.total + " 单" + (ordersOffset < data.total ? "（已显示 " + ordersOffset + "）" : "");
+            $("order-more").classList.toggle("hidden", !ordersHasMore);
 
             if (!data.orders.length) {
-              tbody.appendChild(emptyRow(7, "这个状态下没有订单"));
+              if (append !== true) tbody.appendChild(emptyRow(7, "这个状态下没有订单"));
+              setMessage($("orders-message"), "", "");
               return;
             }
 
@@ -514,23 +724,405 @@
               tr.appendChild(tagCell(STATUS_TEXT[order.status] || order.status, "status", order.status));
               tr.appendChild(cell(formatDate(order.createdAt)));
 
-              const threadCell = document.createElement("td");
-              if (order.threadId) {
-                const threadLink = document.createElement("a");
-                threadLink.href = "/forum/thread/" + encodeURIComponent(order.threadId);
-                threadLink.textContent = "查看";
-                threadLink.target = "_blank";
-                threadLink.rel = "noopener";
-                threadCell.appendChild(threadLink);
-              } else {
-                threadCell.textContent = "—";
+              const actionCell = document.createElement("td");
+              if (["OPEN", "CLAIMED", "IN_PROGRESS"].includes(order.status)) {
+                actionCell.appendChild(miniButton("判发单方违约", () => breachOrder(order, "BUYER")));
+                if (order.providerId) {
+                  actionCell.appendChild(miniButton("判接单方违约", () => breachOrder(order, "PROVIDER")));
+                }
               }
-              tr.appendChild(threadCell);
+              const archive = document.createElement("a");
+              archive.href = "/api/admin/orders/" + encodeURIComponent(order.id);
+              archive.target = "_blank";
+              archive.rel = "noopener";
+              archive.textContent = "留档";
+              actionCell.appendChild(archive);
+              tr.appendChild(actionCell);
+
               tbody.appendChild(tr);
             }
             setMessage($("orders-message"), "", "");
           } catch (error) {
             setMessage($("orders-message"), error.message, "error");
+          }
+        }
+
+        function renderRiskSummary(summary) {
+          if (!summary) return;
+          $("risk-summary").textContent = "今日命中 " + (summary.penaltiesToday || 0) + " 次"
+            + " · 生效中 " + (summary.penaltiesActive || 0)
+            + " · 待处理申诉 " + (summary.pendingAppeals || 0)
+            + " · 待复核标记 " + (summary.pendingFlags || 0)
+            + " · 白名单 " + (summary.allowlisted || 0) + " 人";
+        }
+
+        function flagDetail(flag) {
+          const detail = flag.detail || {};
+          if (flag.kind === "SUSPECT_FAST") {
+            const seconds = Math.round((detail.duration || 0) / 1000);
+            const average = Math.round((detail.average || 0) / 1000);
+            return "履约 " + seconds + " 秒，同品类均值 " + average + " 秒（样本 " + (detail.samples || 0) + "）";
+          }
+          if (flag.kind === "SAME_IP") return "与「" + (flag.peerName || flag.peerId) + "」同 IP：" + (detail.ip || "—");
+          return JSON.stringify(detail);
+        }
+
+        const FLAGS_PAGE = 100;
+        let flagsOffset = 0;
+        let flagsHasMore = false;
+
+        function renderFlags(flags, append) {
+          const tbody = $("risk-flag-rows");
+          if (append !== true) tbody.textContent = "";
+          if (!flags.length) {
+            if (append !== true) tbody.appendChild(emptyRow(6, "没有待复核的标记"));
+            return;
+          }
+
+          for (const flag of flags) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(FLAG_TEXT[flag.kind] || flag.kind));
+            tr.appendChild(cell(flag.userName || "—"));
+
+            const orderCell = document.createElement("td");
+            if (flag.orderId) {
+              const link = document.createElement("a");
+              link.href = "/orders/" + encodeURIComponent(flag.orderId);
+              link.target = "_blank";
+              link.rel = "noopener";
+              link.textContent = flag.orderId;
+              orderCell.appendChild(link);
+            } else {
+              orderCell.textContent = "—";
+            }
+            tr.appendChild(orderCell);
+            tr.appendChild(cell(flagDetail(flag)));
+            tr.appendChild(cell(formatDate(flag.at)));
+
+            const actions = document.createElement("td");
+            actions.appendChild(miniButton("确认成立", () => handleFlag(flag, "CONFIRM")));
+            actions.appendChild(miniButton("放行", () => handleFlag(flag, "PASS")));
+            tr.appendChild(actions);
+            tbody.appendChild(tr);
+          }
+        }
+
+        function renderPenalties(penalties) {
+          const tbody = $("risk-penalty-rows");
+          tbody.textContent = "";
+          $("risk-penalty-count").textContent = "共 " + penalties.length + " 条";
+          if (!penalties.length) { tbody.appendChild(emptyRow(8, "没有符合条件的处罚记录")); return; }
+
+          for (const penalty of penalties) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(penalty.userName || penalty.userId));
+            tr.appendChild(cell((PENALTY_TEXT[penalty.type] || penalty.type) + "（" + (SCOPE_TEXT[penalty.scope] || penalty.scope) + "）"));
+            tr.appendChild(cell(penalty.note || "—"));
+            tr.appendChild(cell(formatDate(penalty.at)));
+            tr.appendChild(cell(penalty.until ? formatDate(penalty.until) : "—"));
+            tr.appendChild(tagCell(PENALTY_STATUS_TEXT[penalty.status] || penalty.status, "status", penalty.status));
+
+            const appeal = penalty.appeal || {};
+            const appealCell = document.createElement("td");
+            appealCell.textContent = APPEAL_STATUS_TEXT[appeal.status] || "—";
+            if (appeal.reason) appealCell.title = appeal.reason + (appeal.note ? "｜处理备注：" + appeal.note : "");
+            tr.appendChild(appealCell);
+
+            const actions = document.createElement("td");
+            if (appeal.status === "PENDING") {
+              actions.appendChild(miniButton("通过申诉", () => handleAppeal(penalty, "ACCEPT")));
+              actions.appendChild(miniButton("驳回申诉", () => handleAppeal(penalty, "REJECT")));
+            } else if (penalty.status !== "REVOKED") {
+              actions.appendChild(miniButton("撤销处罚", () => revokePenalty(penalty)));
+            } else {
+              actions.textContent = "—";
+            }
+            tr.appendChild(actions);
+            tbody.appendChild(tr);
+          }
+        }
+
+        function renderAllowlist(items) {
+          const tbody = $("allow-rows");
+          tbody.textContent = "";
+          $("allow-count").textContent = items.length ? "共 " + items.length + " 人" : "";
+          if (!items.length) { tbody.appendChild(emptyRow(4, "白名单为空")); return; }
+          for (const item of items) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell((item.userName || "—") + "（" + item.userId + "）"));
+            tr.appendChild(cell(item.note || "—"));
+            tr.appendChild(cell(formatDate(item.createdAt)));
+            const actions = document.createElement("td");
+            actions.appendChild(miniButton("移出", () => setAllow(item.userId, false)));
+            tr.appendChild(actions);
+            tbody.appendChild(tr);
+          }
+        }
+
+        function renderLogs(logs) {
+          const tbody = $("log-rows");
+          tbody.textContent = "";
+          $("log-count").textContent = "共 " + logs.length + " 条";
+          if (!logs.length) { tbody.appendChild(emptyRow(4, "还没有风控日志")); return; }
+          for (const log of logs) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(formatDate(log.at)));
+            tr.appendChild(cell(log.userName || log.userId));
+            tr.appendChild(cell(PENALTY_TEXT[log.rule] || log.rule));
+            tr.appendChild(cell(JSON.stringify(log.detail || {})));
+            tbody.appendChild(tr);
+          }
+        }
+
+        async function loadRiskPanel() {
+          setMessage($("risk-flag-message"), "读取中…", "");
+          try {
+            const status = $("risk-penalty-status").value;
+            const [summary, flags, penalties, allow, logs] = await Promise.all([
+              api("/api/admin/risk"),
+              api("/api/admin/risk/flags?status=PENDING&limit=" + FLAGS_PAGE),
+              api("/api/admin/risk/penalties?status=" + encodeURIComponent(status)),
+              api("/api/admin/risk/allowlist"),
+              api("/api/admin/risk/logs?limit=80"),
+            ]);
+            renderRiskSummary(summary.summary);
+            renderFlags(flags.flags || [], false);
+            flagsOffset = (flags.flags || []).length;
+            flagsHasMore = flags.hasMore === true;
+            $("risk-flag-more").classList.toggle("hidden", !flagsHasMore);
+            renderPenalties(penalties.penalties || []);
+            renderAllowlist(allow.allowlist || []);
+            renderLogs(logs.logs || []);
+            const pending = (summary.summary.pendingAppeals || 0) + (summary.summary.pendingFlags || 0);
+            $("risk-badge").textContent = pending ? pending : "";
+            setMessage($("risk-flag-message"), "", "");
+          } catch (error) {
+            setMessage($("risk-flag-message"), error.message, "error");
+          }
+        }
+
+        // 标记「加载更多」：只追加，不重绘已有行。
+        async function loadMoreFlags() {
+          if (!flagsHasMore) return;
+          const button = $("risk-flag-more");
+          button.disabled = true;
+          try {
+            const data = await api(
+              "/api/admin/risk/flags?status=PENDING&limit=" + FLAGS_PAGE + "&offset=" + flagsOffset
+            );
+            const list = data.flags || [];
+            flagsOffset += list.length;
+            flagsHasMore = data.hasMore === true;
+            renderFlags(list, true);
+            button.classList.toggle("hidden", !flagsHasMore);
+          } catch (error) {
+            setMessage($("risk-flag-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function handleFlag(flag, action) {
+          if (action === "CONFIRM" && !window.confirm("确认刷单成立？该订单的评价会作废、不再计入信用分。")) return;
+          try {
+            const data = await api("/api/admin/risk/flags/" + encodeURIComponent(flag.id), {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ action, note: window.prompt("处理备注（可留空）", "") || "" }),
+            });
+            const voided = data.voided && data.voided.voided ? "，作废评价 " + data.voided.voided + " 条" : "";
+            setMessage($("risk-flag-message"), (action === "CONFIRM" ? "已确认" : "已放行") + voided, "ok");
+            loadRiskPanel();
+          } catch (error) {
+            setMessage($("risk-flag-message"), error.message, "error");
+          }
+        }
+
+        async function handleAppeal(penalty, action) {
+          const note = window.prompt(action === "ACCEPT" ? "撤销理由（可留空）" : "驳回理由（可留空）", "") || "";
+          try {
+            await api("/api/admin/risk/penalties/" + encodeURIComponent(penalty.id) + "/appeal", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ action, note }),
+            });
+            setMessage($("risk-penalty-message"), action === "ACCEPT" ? "已撤销该次处罚" : "已驳回申诉", "ok");
+            loadRiskPanel();
+          } catch (error) {
+            setMessage($("risk-penalty-message"), error.message, "error");
+          }
+        }
+
+        async function revokePenalty(penalty) {
+          if (!window.confirm("直接撤销这条处罚？限制与标签会立即解除，记录仍保留。")) return;
+          try {
+            await api("/api/admin/risk/penalties/" + encodeURIComponent(penalty.id) + "/revoke", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ note: window.prompt("撤销理由（可留空）", "") || "" }),
+            });
+            setMessage($("risk-penalty-message"), "已撤销", "ok");
+            loadRiskPanel();
+          } catch (error) {
+            setMessage($("risk-penalty-message"), error.message, "error");
+          }
+        }
+
+        async function setAllow(userId, enabled) {
+          try {
+            await api("/api/admin/risk/allowlist", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({
+                userId,
+                enabled,
+                note: enabled ? ($("allow-note").value || "") : "",
+              }),
+            });
+            if (enabled) { $("allow-user").value = ""; $("allow-note").value = ""; }
+            setMessage($("allow-message"), enabled ? "已加入白名单" : "已移出白名单", "ok");
+            loadRiskPanel();
+          } catch (error) {
+            setMessage($("allow-message"), error.message, "error");
+          }
+        }
+
+        function renderReports(reports) {
+          const tbody = $("report-rows");
+          tbody.textContent = "";
+          $("report-count").textContent = "共 " + reports.length + " 条";
+
+          if (!reports.length) {
+            tbody.appendChild(emptyRow(7, "这个状态下没有举报"));
+            return;
+          }
+
+          for (const report of reports) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(REPORT_KIND_TEXT[report.kind] || report.kind));
+
+            const targetCell = document.createElement("td");
+            if (report.kind === "THREAD") {
+              const link = document.createElement("a");
+              link.href = "/forum/thread/" + encodeURIComponent(report.targetId);
+              link.textContent = report.targetName || report.targetId;
+              link.target = "_blank";
+              link.rel = "noopener";
+              targetCell.appendChild(link);
+            } else {
+              targetCell.textContent = report.targetName || report.targetId;
+            }
+            tr.appendChild(targetCell);
+
+            tr.appendChild(cell(report.reporterName || "—"));
+            tr.appendChild(cell(report.reason || "—"));
+            tr.appendChild(cell(formatDate(report.createdAt)));
+            tr.appendChild(tagCell(REPORT_STATUS_TEXT[report.status] || report.status, "status", report.status));
+
+            const opCell = document.createElement("td");
+            if (report.status === "OPEN") {
+              const resolveButton = document.createElement("button");
+              resolveButton.type = "button";
+              resolveButton.className = "mini";
+              resolveButton.textContent = "处置";
+              resolveButton.addEventListener("click", () => resolveReport(report, resolveButton));
+              opCell.appendChild(resolveButton);
+
+              const dismissButton = document.createElement("button");
+              dismissButton.type = "button";
+              dismissButton.className = "mini";
+              dismissButton.textContent = "驳回";
+              dismissButton.style.marginLeft = "6px";
+              dismissButton.addEventListener("click", () => dismissReport(report, dismissButton));
+              opCell.appendChild(dismissButton);
+            } else {
+              opCell.textContent = report.note || "—";
+            }
+            tr.appendChild(opCell);
+            tbody.appendChild(tr);
+          }
+        }
+
+        // 处置备注：写进举报记录，供后续复盘（例如"已删帖并警告""证据不足"）。
+        function askNote(label) {
+          const input = window.prompt(label + "备注（选填，最多 200 字，仅后台可见）", "");
+          if (input === null) return null;
+          return input.trim().slice(0, 200);
+        }
+
+        async function resolveReport(report, button) {
+          if (report.kind === "THREAD") {
+            if (!window.confirm("处置会同时删除该帖子，确认？")) return;
+            try {
+              await api("/api/admin/threads/" + encodeURIComponent(report.targetId), { method: "DELETE" });
+            } catch {
+              /* 帖子可能已被作者删除，继续把举报标记为已处理 */
+            }
+          } else if (window.confirm("是否同时封禁该用户？点「取消」只标记为已处理。")) {
+            try {
+              await api("/api/admin/users/" + encodeURIComponent(report.targetId) + "/ban", {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ banned: true, reason: report.reason || "举报处置" }),
+              });
+            } catch (error) {
+              setMessage($("reports-message"), "封禁失败：" + error.message, "error");
+              return;
+            }
+          }
+
+          const note = askNote("处置");
+          if (note === null) return;
+
+          button.disabled = true;
+          setMessage($("reports-message"), "提交中…", "");
+          try {
+            await api("/api/admin/reports/" + encodeURIComponent(report.id) + "/handle", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ action: "RESOLVE", note }),
+            });
+            setMessage($("reports-message"), "已处置", "ok");
+            await loadReports();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("reports-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function dismissReport(report, button) {
+          if (!window.confirm("确认驳回这条举报？内容会保留。")) return;
+          const note = askNote("驳回");
+          if (note === null) return;
+          button.disabled = true;
+          setMessage($("reports-message"), "提交中…", "");
+          try {
+            await api("/api/admin/reports/" + encodeURIComponent(report.id) + "/handle", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ action: "DISMISS", note }),
+            });
+            setMessage($("reports-message"), "已驳回", "ok");
+            await loadReports();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("reports-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function loadReports() {
+          setMessage($("reports-message"), "读取中…", "");
+          try {
+            const status = $("report-status").value;
+            const data = await api("/api/admin/reports?status=" + encodeURIComponent(status));
+            renderReports(Array.isArray(data.reports) ? data.reports : []);
+            setMessage($("reports-message"), "", "");
+          } catch (error) {
+            setMessage($("reports-message"), error.message, "error");
           }
         }
 
@@ -544,6 +1136,8 @@
           if (name === "users" && allUsers.length === 0) loadUsers();
           if (name === "threads") loadThreads();
           if (name === "orders") loadOrders();
+          if (name === "reports") loadReports();
+          if (name === "risk") loadRiskPanel();
         }
 
         $("tabs").addEventListener("click", (event) => {
@@ -562,6 +1156,19 @@
         $("thread-reload").addEventListener("click", loadThreads);
         $("order-status").addEventListener("change", loadOrders);
         $("order-reload").addEventListener("click", loadOrders);
+        $("order-more").addEventListener("click", () => loadOrders(true));
+        $("risk-flag-more").addEventListener("click", () => loadMoreFlags());
+        $("report-status").addEventListener("change", loadReports);
+        $("report-reload").addEventListener("click", loadReports);
+        $("risk-reload").addEventListener("click", loadRiskPanel);
+        $("risk-penalty-reload").addEventListener("click", loadRiskPanel);
+        $("risk-penalty-status").addEventListener("change", loadRiskPanel);
+        $("log-reload").addEventListener("click", loadRiskPanel);
+        $("allow-add").addEventListener("click", () => {
+          const userId = $("allow-user").value.trim();
+          if (!userId) { setMessage($("allow-message"), "请填写用户 id", "error"); return; }
+          setAllow(userId, true);
+        });
 
         $("logout").addEventListener("click", async () => {
           try {
@@ -580,7 +1187,7 @@
             setMessage($("account-message"), "当前账号不是管理员，服务端会拒绝管理接口。", "error");
             return;
           }
-          await Promise.all([loadOverview(), loadLegacyStats()]);
+          await loadOverview();
         })().catch(() => {
           setMessage($("account-message"), "网络异常，请刷新页面重试。", "error");
         });

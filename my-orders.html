@@ -11,6 +11,11 @@
       body { margin:0; min-height:100vh; color:var(--text); background:radial-gradient(900px 520px at 12% -10%, rgba(56,189,248,.14), transparent 60%), var(--bg); font:15px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
       .shell { max-width:960px; margin:0 auto; padding:26px 20px 56px; }
       .nav { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:22px; }
+      .nav::-webkit-scrollbar { display: none; }
+      @media (max-width: 560px) {
+        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+        .nav > * { flex: 0 0 auto; }
+      }
       .nav .link { display:inline-flex; padding:8px 13px; border:1px solid var(--line); border-radius:999px; background:var(--soft); color:var(--muted); text-decoration:none; font-size:13px; }
       .nav .link.active { color:#04121d; background:linear-gradient(135deg,#67e8f9,#38bdf8); border-color:transparent; font-weight:700; }
       .nav .user { margin-left:auto; color:var(--muted); font-size:12px; }
@@ -49,6 +54,12 @@
       .button:disabled { opacity:.5; cursor:not-allowed; }
       .state { padding:26px; border:1px dashed var(--line); border-radius:12px; color:var(--muted); text-align:center; font-size:13px; }
       .lock { margin:10px 0 0; padding:8px 11px; border:1px dashed rgba(251,191,36,.4); border-radius:9px; background:rgba(251,191,36,.07); color:var(--warn); font-size:12px; }
+      .trace { margin:10px 0 0; padding:9px 12px; border:1px solid rgba(251,113,133,.35); border-radius:9px; background:rgba(251,113,133,.07); color:#fda4af; font-size:12.5px; display:grid; gap:3px; }
+      .trace[data-tone="warn"] { border-color:rgba(251,191,36,.38); background:rgba(251,191,36,.07); color:var(--warn); }
+      .trace span { display:block; }
+      .risk-row { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(10,18,34,.6); }
+      .risk-row p { margin:3px 0 0; font-size:12px; }
+      .risk-row .button { flex:none; }
       .message { min-height:20px; margin:10px 0 0; color:var(--muted); font-size:13px; }
       .message[data-kind="error"] { color:var(--bad); }
       .message[data-kind="ok"] { color:var(--good); }
@@ -69,6 +80,7 @@
         <a class="link active" href="/my-orders">我的发单</a>
         <a class="link" href="/forum">论坛</a>
         <a class="link" href="/messages">私信</a>
+        <span data-notify-bell></span>
         <span class="user" id="who"></span>
       </nav>
 
@@ -81,12 +93,23 @@
         <a class="button" href="/orders/new">+ 发布新订单</a>
       </div>
 
+      <section class="panel hidden" id="risk-panel" aria-labelledby="risk-title">
+        <div class="panel-head">
+          <h2 id="risk-title">风控提醒</h2>
+          <span class="muted" id="risk-tier"></span>
+        </div>
+        <div id="risk-body" class="list"></div>
+      </section>
+
       <section class="panel" aria-labelledby="panel-title">
         <div class="panel-head">
           <h2 id="panel-title">我发布的订单</h2>
           <div class="tabs" id="filters" style="margin:0"></div>
         </div>
         <div id="list" class="list" aria-live="polite"></div>
+        <div class="more-wrap" style="padding:0 15px 14px">
+          <button class="button hidden" id="load-more" type="button">加载更多</button>
+        </div>
         <p id="message" class="message" role="status" aria-live="polite"></p>
       </section>
     </div>
@@ -97,6 +120,7 @@
 
         const STATUS_TEXT = {
           OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+          BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
         const FILTERS = [
           ["ALL", "全部"], ["OPEN", "待接单"], ["CLAIMED", "已接单"],
@@ -108,6 +132,10 @@
         let filter = "ALL";
         let mineOrders = [];
         let takenOrders = [];
+        // 分页状态：hasMore 由服务端 total 与当前已加载条数决定，切 tab 时各自独立。
+        const PAGE_SIZE = 20;
+        const paging = { mine: { hasMore: false }, taken: { hasMore: false } };
+        let loadingMore = false;
         let editingId = null;
         let busy = false;
         let reputation = {};
@@ -176,10 +204,145 @@
           $("message").dataset.kind = kind || "";
         }
 
+        // 取消/违约痕迹：把服务端记录的 cancelledBy、cancelReason、releaseCount、
+        // autoClosed/autoReleased 翻译成人能读懂的一句话，避免"强制填了原因没人看"。
+        function traceLines(order) {
+          const lines = [];
+          const who = { BUYER: "发单方取消", PROVIDER: "接单人退出", SYSTEM: "系统自动处理" }[order.cancelledBy] || "";
+          if (order.frozen) {
+            lines.push(order.status === "BUYER_BREACH" ? "已判定发单方违约，订单冻结" : "已判定接单方违约，订单冻结");
+            if (order.breachNote) lines.push("判定说明：" + order.breachNote);
+          }
+          if (order.status === "CANCELLED") {
+            let head = who || "订单已取消";
+            if (order.providerAbandoned) head = "接单人中途退出";
+            if (order.autoClosed) head = "超时未接单，系统自动关闭";
+            if (order.bannedBuyer) head = "发单方账号已被封禁，订单关闭";
+            if (order.providerBanned) head = "接单人账号已被封禁";
+            lines.push(head);
+            if (order.cancelReason) lines.push("原因：" + order.cancelReason);
+          }
+          if (order.releaseCount > 0) {
+            const last = order.lastProviderName && order.lastProviderName !== "用户"
+              ? "（上一任：" + order.lastProviderName + "）"
+              : "";
+            const word = order.autoReleased ? "被系统自动释放 " : "被放弃 ";
+            lines.push(word + order.releaseCount + " 次" + last);
+          }
+          if (order.releaseReason && order.status !== "CANCELLED") {
+            lines.push("上次释放原因：" + order.releaseReason);
+          }
+          if (order.autoReleased) lines.push("接单超时未开始，已自动释放回大厅");
+          return lines;
+        }
+
+        function traceBlock(order) {
+          const lines = traceLines(order);
+          if (!lines.length) return "";
+          const tone = order.frozen || order.status === "CANCELLED" ? "bad" : "warn";
+          return '<div class="trace" data-tone="' + tone + '">'
+            + lines.map((line) => "<span>" + escapeHtml(line) + "</span>").join("")
+            + "</div>";
+        }
+
         async function api(url, options) {
           const response = await fetch(url, Object.assign({ headers: { accept: "application/json" }, cache: "no-store" }, options || {}));
           const payload = await response.json().catch(() => ({}));
           return { response, payload };
+        }
+
+        let riskState = null;
+
+        const SCOPE_TEXT = { CREATE: "发单权限", CLAIM: "接单权限", CREDIT: "信用处置" };
+        const TIER_TEXT = { HIGH: "高信用", NORMAL: "正常", LOW: "低信用 / 新号" };
+
+        function untilText(iso) {
+          const when = Date.parse(iso);
+          if (!Number.isFinite(when)) return "—";
+          return new Date(when).toLocaleString("zh-CN");
+        }
+
+        function renderRisk() {
+          const panel = $("risk-panel");
+          if (!riskState) { panel.classList.add("hidden"); return; }
+
+          const restrictions = riskState.restrictions || [];
+          const notices = (riskState.notices || []).filter((item) => item.canAppeal || item.status === "PENDING");
+          const breached = riskState.breach && riskState.breach.breached;
+
+          if (!restrictions.length && !notices.length && !breached) {
+            panel.classList.add("hidden");
+            return;
+          }
+          panel.classList.remove("hidden");
+          $("risk-tier").textContent = "信用档位：" + (TIER_TEXT[riskState.tier] || riskState.tier || "—");
+
+          const html = [];
+          if (breached) {
+            html.push('<div class="trace" data-tone="bad"><span>用户主页会展示标签：'
+              + escapeHtml(riskState.breach.label || "近期存在违约记录")
+              + "（近 " + (riskState.breach.count || 0) + " 次）</span></div>");
+          }
+          for (const item of restrictions) {
+            html.push('<div class="trace" data-tone="bad"><span>'
+              + escapeHtml(SCOPE_TEXT[item.scope] || item.scope) + "受限至 " + escapeHtml(untilText(item.until))
+              + (item.reason ? "（" + escapeHtml(item.reason) + "）" : "")
+              + "</span></div>");
+          }
+          for (const notice of notices) {
+            const appeal = notice.appeal && notice.appeal.status;
+            const label = notice.status === "PENDING" ? "待复核" : SCOPE_TEXT[notice.scope] || notice.scope;
+            html.push('<div class="risk-row" data-id="' + escapeHtml(notice.id) + '">'
+              + '<div><strong>' + escapeHtml(label) + '</strong>'
+              + '<p class="muted">' + escapeHtml(notice.note || "风控记录")
+              + " · " + escapeHtml(dateText(notice.at)) + "</p>"
+              + (appeal === "PENDING" ? '<p class="muted">申诉已提交，等待管理员复核</p>' : "")
+              + (appeal === "REJECTED"
+                ? '<p class="muted">' + (notice.appealLeft > 0
+                    ? "申诉未通过，还可再申诉 " + notice.appealLeft + " 次"
+                    : "申诉次数已用完（2 次），如确有新证据请联系客服") + "</p>"
+                : "")
+              + "</div>"
+              + (notice.canAppeal
+                ? '<button class="button" type="button" data-appeal="' + escapeHtml(notice.id) + '">'
+                  + "申诉" + (notice.appealLeft > 0 ? "（剩 " + notice.appealLeft + " 次）" : "") + "</button>"
+                : "")
+              + "</div>");
+          }
+          $("risk-body").innerHTML = html.join("");
+
+          for (const button of $("risk-body").querySelectorAll("[data-appeal]")) {
+            button.addEventListener("click", () => appeal(button.dataset.appeal));
+          }
+        }
+
+        async function loadRisk() {
+          try {
+            const { response, payload } = await api("/api/risk/me");
+            riskState = response.ok && payload.ok ? payload.risk : null;
+          } catch {
+            riskState = null;
+          }
+          renderRisk();
+        }
+
+        async function appeal(penaltyId) {
+          const reason = window.prompt("请说明申诉理由（至少 4 个字）。管理员复核后会撤销或驳回。", "");
+          if (reason === null) return;
+          const text = reason.trim();
+          if (Array.from(text).length < 4) { setMessage("申诉理由太短", "error"); return; }
+          try {
+            const { response, payload } = await api("/api/risk/penalties/" + encodeURIComponent(penaltyId) + "/appeal", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ reason: text }),
+            });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "申诉提交失败", "error"); return; }
+            setMessage("申诉已提交，等待管理员复核", "ok");
+            await loadRisk();
+          } catch {
+            setMessage("网络错误", "error");
+          }
         }
 
         async function loadMe() {
@@ -200,22 +363,57 @@
           busy = true;
           try {
             if (tab === "mine" || both) {
-              const { response, payload } = await api("/api/orders?scope=mine");
-              if (response.status === 401) { window.location.href = "/login?next=/my-orders"; return; }
-              if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return; }
-              mineOrders = payload.orders || [];
+              const page = await fetchPage("mine", 0);
+              if (!page) return;
+              mineOrders = page.orders;
+              paging.mine.hasMore = page.hasMore;
             }
             if (tab === "taken" || both) {
-              const { response, payload } = await api("/api/orders?scope=taken");
-              if (response.status === 401) { window.location.href = "/login?next=/my-orders"; return; }
-              if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return; }
-              takenOrders = payload.orders || [];
+              const page = await fetchPage("taken", 0);
+              if (!page) return;
+              takenOrders = page.orders;
+              paging.taken.hasMore = page.hasMore;
             }
             render();
           } catch {
             setMessage("网络错误，请稍后再试", "error");
           } finally {
             busy = false;
+          }
+        }
+
+        // 只加载一页；offset 由调用方给，服务端返回 total/hasMore。
+        async function fetchPage(role, offset) {
+          const scope = role === "taken" ? "taken" : "mine";
+          const { response, payload } = await api(
+            "/api/orders?scope=" + scope + "&limit=" + PAGE_SIZE + "&offset=" + offset
+          );
+          if (response.status === 401) { window.location.href = "/login?next=/my-orders"; return null; }
+          if (!response.ok || !payload.ok) { setMessage(payload.error || "加载失败", "error"); return null; }
+          return { orders: payload.orders || [], hasMore: payload.hasMore === true };
+        }
+
+        // 「加载更多」：按当前 tab 追加，不重置已渲染的卡片。
+        async function loadMore() {
+          if (loadingMore || busy) return;
+          const role = tab === "taken" ? "taken" : "mine";
+          if (!paging[role].hasMore) return;
+          loadingMore = true;
+          const button = $("load-more");
+          button.disabled = true;
+          try {
+            const loaded = role === "taken" ? takenOrders.length : mineOrders.length;
+            const page = await fetchPage(role, loaded);
+            if (!page) return;
+            if (role === "taken") takenOrders = takenOrders.concat(page.orders);
+            else mineOrders = mineOrders.concat(page.orders);
+            paging[role].hasMore = page.hasMore;
+            await render();
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            loadingMore = false;
+            button.disabled = false;
           }
         }
 
@@ -240,7 +438,7 @@
             + '<label>地点<input name="location" maxlength="120" value="' + escapeHtml(order.location) + '" required /></label>'
             + '</div>'
             + '<div class="row">'
-            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
+            + '<label>预算（元）<input name="priceCents" type="number" min="0.01" max="1000000" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
             + '<label>期望时间<input name="scheduledAt" type="datetime-local" value="' + escapeHtml(toLocalInput(order.scheduledAt)) + '" /></label>'
             + '</div>'
             + '<div class="actions"><button class="button primary" type="submit">保存修改</button>'
@@ -256,9 +454,8 @@
           const actions = [];
           actions.push('<a class="button" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>');
           if (canEdit) actions.push('<button class="button" type="button" data-edit-btn="' + escapeHtml(order.id) + '">编辑</button>');
-          if (status === "OPEN" || status === "CLAIMED") actions.push('<button class="button danger" type="button" data-cancel="' + escapeHtml(order.id) + '">取消订单</button>');
+          if (["OPEN", "CLAIMED", "IN_PROGRESS"].includes(status)) actions.push('<button class="button danger" type="button" data-cancel="' + escapeHtml(order.id) + '">取消订单</button>');
           if (status === "OPEN" || status === "CANCELLED") actions.push('<button class="button danger" type="button" data-delete="' + escapeHtml(order.id) + '">删除</button>');
-          if (order.threadId) actions.push('<a class="button" href="/forum/thread/' + encodeURIComponent(order.threadId) + '">讨论帖</a>');
 
           return '<article class="card">'
             + '<div class="card-top"><div><h3>' + escapeHtml(order.title) + '</h3>'
@@ -273,6 +470,7 @@
             + creditBadge(order.providerId)
             + '<span class="tag">发布于 ' + escapeHtml(dateText(order.createdAt)) + '</span>'
             + '</div>'
+            + traceBlock(order)
             + (canEdit ? "" : '<p class="lock">🔒 ' + escapeHtml(order.lockReason || "当前状态不可修改") + '</p>')
             + (editingId === order.id && canEdit ? editForm(order) : "")
             + '<div class="actions">' + actions.join("") + "</div>"
@@ -280,15 +478,22 @@
         }
 
         function takenCard(order) {
+          const released = order.relation === "RELEASED";
+          const releasedLabel = order.autoReleased ? "已被释放" : "已放弃";
           const actions = ['<a class="button" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>'];
-          if (order.status === "CLAIMED") {
+          if (!released && order.status === "CLAIMED") {
             actions.push('<button class="button primary" type="button" data-start="' + escapeHtml(order.id) + '">开始服务</button>');
+            actions.push('<button class="button danger" type="button" data-release="' + escapeHtml(order.id) + '">放弃接单</button>');
+          }
+          if (!released && order.status === "IN_PROGRESS") {
+            actions.push('<button class="button danger" type="button" data-release="' + escapeHtml(order.id) + '">中途退出</button>');
           }
           return '<article class="card">'
             + '<div class="card-top"><div><h3>' + escapeHtml(order.title) + '</h3>'
             + '<p class="desc">' + escapeHtml(order.description) + '</p></div>'
             + '<div style="display:grid;gap:6px;justify-items:end"><span class="price">' + price(order.priceCents) + '</span>'
-            + '<span class="badge" data-status="' + escapeHtml(order.status) + '">' + escapeHtml(STATUS_TEXT[order.status] || order.status) + '</span></div></div>'
+            + '<span class="badge" data-status="' + escapeHtml(released ? "OPEN" : order.status) + '">'
+            + escapeHtml(released ? releasedLabel : STATUS_TEXT[order.status] || order.status) + '</span></div></div>'
             + '<div class="meta">'
             + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + '</span>'
             + '<span class="tag">地点：' + escapeHtml(order.location) + '</span>'
@@ -296,6 +501,10 @@
             + '<span class="tag">发单：' + escapeHtml(order.buyerName || "—") + '</span>'
             + creditBadge(order.buyerId)
             + '</div>'
+            + (released
+              ? '<p class="lock">这单你已经放弃，订单重新回到大厅（或已被别人接走／关闭），记录保留给你查。</p>'
+              : "")
+            + traceBlock(order)
             + '<div class="actions">' + actions.join("") + "</div>"
             + "</article>";
         }
@@ -306,6 +515,9 @@
 
           const source = tab === "mine" ? mineOrders : takenOrders;
           const list = tab === "mine" && filter !== "ALL" ? source.filter((order) => order.status === filter) : source;
+
+          // 还有下一页才显示「加载更多」，避免空点击。
+          $("load-more").classList.toggle("hidden", !paging[tab === "taken" ? "taken" : "mine"].hasMore);
 
           if (!list.length) {
             $("list").innerHTML = '<div class="state">'
@@ -342,9 +554,13 @@
           for (const button of $("list").querySelectorAll("[data-start]")) {
             button.addEventListener("click", () => startOrder(button.dataset.start));
           }
+          for (const button of $("list").querySelectorAll("[data-release]")) {
+            button.addEventListener("click", () => releaseOrder(button.dataset.release));
+          }
         }
 
         function findMine(orderId) { return mineOrders.find((order) => order.id === orderId); }
+        function findTaken(orderId) { return takenOrders.find((order) => order.id === orderId); }
 
         async function saveEdit(form) {
           const orderId = form.dataset.edit;
@@ -365,6 +581,10 @@
           }
           if (!Number.isInteger(payload.priceCents) || payload.priceCents < 1) {
             setMessage("预算最少 ¥0.01", "error");
+            return;
+          }
+          if (payload.priceCents > 100000000) {
+            setMessage("预算最多 ¥1,000,000", "error");
             return;
           }
           setMessage("保存中…");
@@ -391,17 +611,54 @@
         }
 
         async function cancelOrder(orderId) {
-          if (!window.confirm("取消后订单会标记为已取消，确认继续？")) return;
+          const order = findMine(orderId);
+          const inProgress = order && order.status === "IN_PROGRESS";
+          const input = window.prompt(
+            inProgress ? "订单已开始服务，取消必须填写原因（至少 2 个字）：" : "取消原因（可留空）：",
+            inProgress ? "" : "发单方取消"
+          );
+          if (input === null) return;
+          const reason = input.trim();
+          if (inProgress && reason.length < 2) { setMessage("请填写至少 2 个字的取消原因", "error"); return; }
+
           editingId = null;
           setMessage("处理中…");
           try {
             const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/cancel", {
               method: "POST",
               headers: { "content-type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ reason: "发单方取消" }),
+              body: JSON.stringify({ reason }),
             });
             if (!response.ok || !payload.ok) { setMessage(payload.error || "取消失败", "error"); return; }
             setMessage("订单已取消", "ok");
+            await load();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        async function releaseOrder(orderId) {
+          const order = findTaken(orderId);
+          const inProgress = order && order.status === "IN_PROGRESS";
+          let reason = "";
+          if (inProgress) {
+            const input = window.prompt("订单已开始服务，中途退出会记为一次违约。请填写退出原因（至少 2 个字）：", "");
+            if (input === null) return;
+            reason = input.trim();
+            if (reason.length < 2) { setMessage("请填写至少 2 个字的退出原因", "error"); return; }
+          } else if (!window.confirm("放弃后订单会回到大厅，其他人可以继续接。确认放弃？")) {
+            return;
+          }
+
+          setMessage("处理中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/release", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ reason }),
+            });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "操作失败", "error"); return; }
+            setMessage(inProgress ? "已退出，订单已取消" : "已放弃，订单回到大厅", "ok");
             await load();
           } catch {
             setMessage("网络错误", "error");
@@ -455,8 +712,11 @@
           load();
         });
 
-        loadCategories().then(() => loadMe()).then(() => load(true));
+        $("load-more").addEventListener("click", () => loadMore());
+
+        loadCategories().then(() => loadMe()).then(() => Promise.all([load(true), loadRisk()]));
       })();
     </script>
+  <script src="/assets/notify.js" defer></script>
   </body>
 </html>

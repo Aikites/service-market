@@ -9,13 +9,16 @@
 //   GET    /api/orders/:id
 //   PATCH  /api/orders/:id                  仅发单方、仅 OPEN
 //   DELETE /api/orders/:id                  仅发单方、仅 OPEN/已取消
-//   POST   /api/orders/:id/claim | /start | /complete | /cancel
+//   POST   /api/orders/:id/claim | /start | /complete | /cancel | /release
+//   风控拒绝（频控 429 / 限制 403）都会带 retryAfter 与额度信息，前端据此提示。
 //
+// /release 是接单人的出口：CLAIMED 放弃回大厅，IN_PROGRESS 退出转已取消（记违约）。
 // 写接口从服务端会话取 user，不信任 body 里的 userId/providerId/status。
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { currentUser, requireUser } from '../auth/middleware.mjs';
 import { reviewStateFor } from '../reviews/service.mjs';
+import { isDataError } from '../storage/data-error.mjs';
 import { CATEGORIES } from './categories.mjs';
 import {
   cancelOrder,
@@ -28,6 +31,7 @@ import {
   isSortId,
   listMyOrders,
   MAX_LIMIT,
+  releaseOrder,
   searchOrders,
   startOrder,
   updateOrder,
@@ -48,6 +52,7 @@ const ROUTES = [
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/start$`), handle: handleStart },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/complete$`), handle: handleComplete },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/cancel$`), handle: handleCancel },
+  { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/release$`), handle: handleRelease },
 ];
 
 function clampInt(value, fallback, min, max) {
@@ -62,12 +67,23 @@ async function handleList(req, res, ctx) {
   if (scope) {
     if (scope !== 'mine' && scope !== 'taken') throw new HttpError(400, 'scope 只能是 mine 或 taken');
     const { user } = await requireUser(req);
-    const orders = await listMyOrders({ userId: user.id, role: scope === 'taken' ? 'provider' : 'buyer' });
-    return sendJson(res, 200, { ok: true, scope, orders });
+    // 分页只在这一层切：服务层仍返回完整列表，保证其它调用方（后台统计、选单器）不受影响。
+    const limit = clampInt(ctx.searchParams.get('limit'), DEFAULT_LIMIT, 1, MAX_LIMIT);
+    const offset = clampInt(ctx.searchParams.get('offset'), 0, 0, 100000);
+    const all = await listMyOrders({ userId: user.id, role: scope === 'taken' ? 'provider' : 'buyer' });
+    const orders = all.slice(offset, offset + limit);
+    return sendJson(res, 200, {
+      ok: true,
+      scope,
+      orders,
+      total: all.length,
+      hasMore: offset + orders.length < all.length,
+    });
   }
 
   const status = String(ctx.searchParams.get('status') || 'OPEN').toUpperCase();
-  if (!['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'].includes(status)) {
+  const visible = ['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'];
+  if (!visible.includes(status)) {
     throw new HttpError(400, 'status 不合法');
   }
 
@@ -82,7 +98,17 @@ async function handleList(req, res, ctx) {
   const limit = clampInt(ctx.searchParams.get('limit'), DEFAULT_LIMIT, 1, MAX_LIMIT);
   const offset = clampInt(ctx.searchParams.get('offset'), 0, 0, 100000);
 
-  const result = await searchOrders({ status, category, q, sort: rawSort, limit, offset });
+  // 匿名访客不下发用户 id（只给昵称），登录用户拿到的仍是完整字段。
+  const viewer = await currentUser(req);
+  const result = await searchOrders({
+    status,
+    category,
+    q,
+    sort: rawSort,
+    limit,
+    offset,
+    viewerId: viewer ? viewer.id : null,
+  });
   return sendJson(res, 200, {
     ok: true,
     ...result,
@@ -106,9 +132,10 @@ async function handleCreate(req, res) {
 }
 
 async function handleGet(req, res, ctx) {
-  const order = await getOrder({ orderId: ctx.match[1] });
-  // 评价状态依赖「当前登录人是谁」，未登录也能看订单，只是 role/canReview 都是 false。
+  // 先确认"你是谁"，再取订单：匿名时不返回用户 id。
   const user = await currentUser(req);
+  const order = await getOrder({ orderId: ctx.match[1], viewerId: user ? user.id : null });
+  // 评价状态依赖「当前登录人是谁」，未登录也能看订单，只是 role/canReview 都是 false。
   const reviewState = reviewStateFor(order, user ? user.id : null);
   return sendJson(res, 200, { ok: true, order, reviewState });
 }
@@ -162,6 +189,21 @@ async function handleCancel(req, res, ctx) {
   return sendJson(res, 200, { ok: true, order });
 }
 
+async function handleRelease(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  let reason = null;
+  let reasonCode = null;
+  const contentType = String((req.headers && req.headers['content-type']) || '').toLowerCase();
+  if (contentType.startsWith('application/json')) {
+    const body = await readJsonBody(req);
+    reason = body.reason;
+    reasonCode = body.reasonCode;
+  }
+  const order = await releaseOrder({ orderId: ctx.match[1], userId: user.id, reason, reasonCode });
+  return sendJson(res, 200, { ok: true, order });
+}
+
 // 返回 true 表示请求已被订单路由接管。
 export async function handleOrderRoute(req, res, pathname, searchParams = new URLSearchParams()) {
   const candidates = ROUTES.filter((route) => route.pattern.test(pathname));
@@ -183,7 +225,21 @@ export async function handleOrderRoute(req, res, pathname, searchParams = new UR
     await route.handle(req, res, { match: route.pattern.exec(pathname), searchParams });
   } catch (error) {
     if (error instanceof HttpError) {
-      sendJson(res, error.status, { ok: false, error: error.message });
+      // 风控拒绝带 retryAfter：429 表示额度用尽、403 表示被限制，前端都按倒计时提示。
+      if (error.retryAfter) {
+        sendJson(
+          res,
+          error.status,
+          { ok: false, error: error.message, retryAfter: error.retryAfter, detail: error.detail || null },
+          { 'retry-after': String(error.retryAfter) }
+        );
+      } else {
+        sendJson(res, error.status, { ok: false, error: error.message });
+      }
+    } else if (isDataError(error)) {
+      // 数据文件损坏：与 /api/health 保持同一口径，提示运维去修文件而不是重启。
+      console.error('[orders] 数据文件异常:', error.kind || 'unknown');
+      sendJson(res, 503, { ok: false, error: '数据文件异常，请联系管理员' });
     } else if (!res.headersSent) {
       console.error('[orders] 订单接口内部错误:', error && error.message ? error.message : 'unknown');
       sendJson(res, 500, { ok: false, error: '服务暂时不可用' });
