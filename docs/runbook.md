@@ -40,34 +40,66 @@ TRUST_PROXY=1
 
 ### 2.2 SMTP_* —— 验证邮件与找回密码的唯一通道
 
-不配 `SMTP_HOST` 时邮件只写 `data/outbox`，接口照样返回成功，**用户永远收不到信**。上线前必须配好并自检：
+不配 `SMTP_HOST` 时邮件只写 `data/outbox`，接口照样返回成功，**用户永远收不到信**。线上用 QQ 邮箱（发件与登录同一账号）：
+
+```bash
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_SECURE=1
+SMTP_USER=1744590013@qq.com
+SMTP_PASS=<QQ 邮箱设置 → 账户 → 开启 SMTP 后生成的 16 位授权码>
+SMTP_FROM=1744590013@qq.com
+SMTP_HELO=smtp.qq.com
+```
+
+`SMTP_PASS` **不是 QQ 登录密码**，是授权码；写错的表现是认证返回 `535`。发件地址必须与 `SMTP_USER` 一致，否则 QQ 拒收。
+
+上线前自检（两条都跑）：
 
 ```bash
 # 协议级自检：本地起 SMTP sink，验 STARTTLS + AUTH LOGIN + DATA，不需要真实邮箱
 node scripts/mail-check.mjs --self-test
 
-# 真实投递自检：用当前 SMTP_* 真发一封
-SMTP_HOST=smtp.example.com SMTP_PORT=587 SMTP_USER=... SMTP_PASS=... \
-  node scripts/mail-check.mjs --to you@example.com
+# 真实投递自检：用上面的 SMTP_* 真发一封到自己的邮箱
+SMTP_HOST=smtp.qq.com SMTP_PORT=465 SMTP_SECURE=1 \
+SMTP_USER=1744590013@qq.com SMTP_PASS=授权码 SMTP_FROM=1744590013@qq.com \
+  node scripts/mail-check.mjs --to 1744590013@qq.com
 ```
 
 端口口径（别再靠 465/587 猜）：
 
 | 场景 | 配置 |
 |---|---|
-| 465（implicit TLS） | `SMTP_PORT=465`，可省 `SMTP_SECURE` |
+| 465（implicit TLS） | `SMTP_PORT=465`，可省 `SMTP_SECURE`（QQ 用这条） |
 | 587（STARTTLS） | `SMTP_PORT=587`，留空 `SMTP_SECURE`，客户端会自动升级 |
 | 内网自签证书 | 追加 `SMTP_TLS_INSECURE=1`（公网禁用，启动会打警告） |
 
 `SMTP_HELO` 建议填发件域名，部分服务商要求 EHLO 域名与 From 一致，否则 550。
 
+启动日志会直接点出常见配漏：有 `SMTP_USER` 没 `SMTP_PASS`、`SMTP_FROM` 与账号不一致、QQ 域名提示。
+
+### 2.2.1 上传图片的回收与配额
+
+删帖、删单、删凭证会在事务落盘后立即回收不再被引用的图片，并释放配额。兜底还有两层：
+
+- 进程每 `UPLOADS_GC_INTERVAL_HOURS`（默认 12）小时扫一次上传目录，删掉「无人引用且超过 `UPLOADS_GC_GRACE_HOURS`（默认 24）小时」的文件；
+- 手动核对：`node scripts/uploads-gc.mjs`（预演，只统计）/ `--apply`（真删）。
+
+配额默认每用户 20MB / 100 张，可用 `UPLOAD_USER_QUOTA_BYTES`、`UPLOAD_USER_MAX_FILES` 调整。恢复备份后建议跑一次预演，确认账本与磁盘一致。
+
 ### 2.3 SITE_ORIGIN —— 邮件链接不能靠猜
 
-验证邮件/重置链接按 `SITE_ORIGIN` 拼；不填则按请求 Host 推断，反代后容易拼出 `http://127.0.0.1:9022`。线上固定：
+验证邮件/重置链接按 `SITE_ORIGIN` 拼；不填则按请求 Host 推断 —— 任何人只要伪造 `Host` 头，
+就能让站点给用户发一封指向攻击者域名的「重置密码」邮件（v21 实测过）。
 
 ```bash
+# 有域名和 HTTPS 时（最终形态）
 SITE_ORIGIN=https://your-domain.example
+# 还没域名、直连 IP 时也必须设，否则 Host 头劫持仍然成立
+SITE_ORIGIN=http://175.24.207.162:9022
 ```
+
+启动日志出现 `[mail] 未设置 SITE_ORIGIN` 就是在提醒这一项没配。
 
 ### 2.4 COOKIE_SECURE —— 只在反代不转发协议时手动开
 
@@ -89,7 +121,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/api/orders  # 200
 node scripts/backup.mjs --dry-run                  # 确认 9 份 JSON + uploads 都在清单里
 ```
 
-启动日志应依次出现：`发单平台已启动` → `[net] TRUST_PROXY ...` → `[mail] SMTP 通道 ...` → `[uploads] 图片目录 ...` → `[http] 监听 ...`。缺 `[net]` 或看到 `[mail] 未配置 SMTP_HOST`，说明 §2 有项没配。
+启动日志应依次出现：`发单平台已启动` → `[net] TRUST_PROXY ...` → `[mail] SMTP 通道 ...` → `[uploads] 图片目录 ...` → `[uploads] 垃圾回收 ...` → `[http] 监听 ...`。缺 `[net]` 或看到 `[mail] 未配置 SMTP_HOST`，说明 §2 有项没配。
 
 ## 4. 备份与恢复
 

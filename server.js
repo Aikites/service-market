@@ -18,6 +18,7 @@ import { handleMessageRoute } from './src/messages/routes.mjs';
 import { handleRiskRoute } from './src/risk/routes.mjs';
 import { handleSocialRoute } from './src/social/routes.mjs';
 import { handleUploadRoute, serveUpload } from './src/uploads/routes.mjs';
+import { collectUploadsGarbage, DEFAULT_INTERVAL_MS as UPLOADS_GC_INTERVAL_MS } from './src/uploads/gc.mjs';
 import { handleNotifyRoute } from './src/notify/routes.mjs';
 import { checkDataHealth } from './src/health.mjs';
 import { trustedProxies } from './src/net/client-ip.mjs';
@@ -698,15 +699,58 @@ function startupDiagnostics(actualPort) {
   if (smtpHost) {
     const port = process.env.SMTP_PORT || (process.env.SMTP_SECURE === '1' ? '465' : '587');
     const tls = process.env.SMTP_SECURE === '1' || String(port) === '465' ? 'implicit TLS' : '明文+STARTTLS';
-    console.log(`[mail] SMTP 通道：${smtpHost}:${port}（${tls}），发件人 ${process.env.SMTP_FROM || 'no-reply@localhost'}`);
+    const user = String(process.env.SMTP_USER || '').trim();
+    const pass = String(process.env.SMTP_PASS || '');
+    console.log(`[mail] SMTP 通道：${smtpHost}:${port}（${tls}），账号 ${user || '(无)'}，发件人 ${process.env.SMTP_FROM || 'no-reply@localhost'}`);
+    if (!user) {
+      console.warn('[mail] 未配置 SMTP_USER：QQ/163/企业邮箱基本都要求认证，未认证投递会被拒（550/530）');
+    } else if (!pass) {
+      console.warn('[mail] 有 SMTP_USER 但没有 SMTP_PASS：QQ 邮箱这里要填 16 位「授权码」，不是登录密码；否则认证返回 535');
+    }
+    if (/qq\.com$/i.test(smtpHost) || /qq\.com$/i.test(user)) {
+      console.log('[mail] QQ 邮箱口径：SMTP_HOST=smtp.qq.com、SMTP_PORT=465、SMTP_SECURE=1，SMTP_USER 与 SMTP_FROM 都用同一个 QQ 邮箱，SMTP_PASS 用授权码');
+      if (user && process.env.SMTP_FROM && !String(process.env.SMTP_FROM).includes(user)) {
+        console.warn('[mail] QQ 要求发件地址与登录账号一致，当前 SMTP_FROM 与 SMTP_USER 不同，可能被拒收');
+      }
+    }
   } else if (exposed) {
     console.warn('[mail] 未配置 SMTP_HOST：验证邮件/找回密码只写 outbox，用户收不到；上线前配好并跑 node scripts/mail-check.mjs --to <邮箱>');
   } else {
     console.log('[mail] 未配置 SMTP_HOST，走 outbox 落盘（本地开发正常）');
   }
+  if (!String(process.env.SITE_ORIGIN || '').trim()) {
+    console.warn(
+      '[mail] 未设置 SITE_ORIGIN：验证/重置链接按请求 Host 头拼接，伪造 Host 可把令牌指向攻击者域名；'
+        + '线上即使没有域名，也应设成实际访问地址（如 http://<公网IP>:9022）'
+    );
+  }
 
   console.log(`[uploads] 图片目录：${process.env.UPLOAD_DIR || 'data/uploads'}（备份脚本会一并打包，恢复时别忘了它）`);
+  console.log(
+    `[uploads] 垃圾回收：每 ${(UPLOADS_GC_INTERVAL_MS / 3600000).toFixed(1)} 小时扫一次，孤图宽限 ${process.env.UPLOADS_GC_GRACE_HOURS || 24} 小时；UPLOADS_GC_DISABLED=1 可关闭`
+  );
   console.log(`[http] 监听 http://${HOST}:${actualPort}`);
+
+  if (process.env.UPLOADS_GC_DISABLED !== '1') {
+    const runGc = () => {
+      try {
+        const dryRun = process.env.UPLOADS_GC_DRY_RUN === '1';
+        const summary = collectUploadsGarbage({ dryRun });
+        if (summary.removed || dryRun) {
+          console.log(
+            `[uploads] 回收扫描：${summary.scanned} 个文件，引用 ${summary.referenced}，`
+              + `${dryRun ? '可删' : '删除'} ${summary.removed}，释放 ${(summary.freedBytes / 1024).toFixed(0)}KB`
+              + `，宽限期内 ${summary.young}`
+          );
+        }
+      } catch (error) {
+        console.error('[uploads] 回收扫描失败（本次不删任何文件）:', error && error.message ? error.message : error);
+      }
+    };
+    // 启动 1 分钟后先跑一次（让数据文件就绪），之后按间隔重复；unref 不阻止进程退出。
+    setTimeout(runGc, 60_000).unref();
+    setInterval(runGc, Math.max(UPLOADS_GC_INTERVAL_MS, 60_000)).unref();
+  }
 }
 
 async function main() {

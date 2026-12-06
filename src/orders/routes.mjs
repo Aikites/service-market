@@ -11,6 +11,7 @@
 //   DELETE /api/orders/:id                  仅发单方、仅 OPEN/已取消
 //   POST   /api/orders/:id/claim | /start | /complete | /cancel | /release
 //   POST   /api/orders/:id/proofs          接单人上传服务凭证 { images: [url] }
+//   DELETE /api/orders/:id/proofs          接单人删除自己传的凭证 { url }
 //   风控拒绝（频控 429 / 限制 403）都会带 retryAfter 与额度信息，前端据此提示。
 //
 // /release 是接单人的出口：CLAIMED 放弃回大厅，IN_PROGRESS 退出转已取消（记违约）。
@@ -29,6 +30,7 @@ import {
   createOrder,
   DEFAULT_LIMIT,
   deleteOrder,
+  deleteOrderProof,
   getOrder,
   isSortId,
   listMyOrders,
@@ -56,6 +58,7 @@ const ROUTES = [
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/cancel$`), handle: handleCancel },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/release$`), handle: handleRelease },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/proofs$`), handle: handleProof },
+  { method: 'DELETE', pattern: new RegExp(`^/api/orders/${ID}/proofs$`), handle: handleProofDelete },
 ];
 
 function clampInt(value, fallback, min, max) {
@@ -212,6 +215,14 @@ async function handleProof(req, res, ctx) {
   const { user } = await requireUser(req);
   const body = await readJsonBody(req);
   const order = await addOrderProof({ orderId: ctx.match[1], userId: user.id, images: body.images });
+  return sendJson(res, 200, { ok: true, order });
+}
+
+async function handleProofDelete(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  const body = await readJsonBody(req);
+  const order = await deleteOrderProof({ orderId: ctx.match[1], userId: user.id, url: body.url });
   return sendJson(res, 200, { ok: true, order });
 }
 

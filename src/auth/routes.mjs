@@ -26,6 +26,7 @@ import {
 } from './session.mjs';
 import { mutateStore, readStore } from './store.mjs';
 import { TOKEN_PURPOSE, consumeEmailToken, createEmailToken, verifyEmailToken } from './tokens.mjs';
+import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { clientIp } from '../net/client-ip.mjs';
 import { normalizeName, nameProblem } from '../moderation/display-name.mjs';
 import { isDataError } from '../storage/data-error.mjs';
@@ -347,6 +348,19 @@ async function handleVerifyEmail(req, res) {
     return target;
   });
   if (!user) return sendError(res, 400, '账号不存在');
+
+  // 验证结果留一条站内记录：用户换设备/清缓存后仍能看到「这账号的邮箱确实验过」。
+  try {
+    await notify({
+      userId: user.id,
+      type: NOTIFY_TYPE.ACCOUNT_VERIFIED,
+      title: '邮箱已验证',
+      body: `${user.email} 验证成功，账号可以正常使用了`,
+      link: '/profile',
+    });
+  } catch (error) {
+    console.error('[auth] 验证通知写入失败:', error && error.message ? error.message : error);
+  }
   return sendJson(res, 200, { ok: true, user: publicUser(user) });
 }
 
@@ -423,6 +437,33 @@ async function handleResetPassword(req, res) {
   await consumeEmailToken({ token: body.token, purpose: TOKEN_PURPOSE.RESET_PASSWORD });
   // 改密后所有旧会话失效（含当前浏览器）。
   await revokeUserSessions(userId);
+
+  // 安全留痕：站内通知 + 一封确认邮件。即便操作人不是本人，也能第一时间看到。
+  try {
+    await notify({
+      userId,
+      type: NOTIFY_TYPE.PASSWORD_CHANGED,
+      title: '登录密码已修改',
+      body: '你的账号密码刚刚被重置，所有旧登录已失效；如非本人操作，请立即用邮箱重置并联系管理员。',
+      link: '/forgot-password',
+    });
+  } catch (error) {
+    console.error('[auth] 改密通知写入失败:', error && error.message ? error.message : error);
+  }
+  try {
+    await sendMail({
+      to: user.email,
+      subject: '你的登录密码已修改',
+      text: [
+        `${user.name}，你好：`,
+        '',
+        '你的账号密码刚刚被重置，所有旧的登录状态已失效。',
+        '如果这不是你本人操作，请立即重新走一遍「忘记密码」并联系管理员。',
+      ].join('\n'),
+    });
+  } catch (error) {
+    console.error('[auth] 改密确认邮件发送失败:', error && error.message ? error.message : error);
+  }
 
   return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) });
 }

@@ -301,6 +301,8 @@
 
 补充（v21）：通知从 4 类扩到 7 类，补上订单后半程——`ORDER_COMPLETED`（接单人收到，引导互评）、`ORDER_CANCELLED`（发单方取消 / 接单人中途退出 / 超时无人接单自动关闭）、`ORDER_RELEASED`（接单人放弃 / 超时未开始自动释放 / 接单人被封）。订单类合并键统一为 `orderId`，同一张单的同类通知只留一条未读，已读后不吞新事件。**通知只发给对方，不发给操作者本人**：自己点的取消不该再提醒自己一次。
 
+补充（v23）：再补 3 类到 10 类——`ORDER_PROOF`（接单人上传服务凭证，发给发单方）、`ACCOUNT_VERIFIED`（邮箱验证通过）、`PASSWORD_CHANGED`（密码被重置，同时发一封确认邮件）。前两类走业务合并键，后两类是账号安全留痕，不合并。
+
 补充（v21）：`social.json` 的关注关系加了上限与频控（`MAX_FOLLOWING` 默认 500；10 秒 10 次 / 1 分钟 30 次），原因是关注每写一次就整份重写文件，无限制时脚本可把文件灌到 MB 级。上限在写锁内判，取关后立刻释放额度。
 
 ---
@@ -330,7 +332,7 @@
 4. **§2.3 团伙识别**：设备指纹当前无采集，需确认是否接受「IP + 注册时间 + 互评关系图」的替代方案。
 5. **§0.1 冷启动**：品类历史均值在品类订单量不足时无参考价值，建议前 20 单不参与时长判定。
 6. **§6.3 白名单边界**：建议白名单只豁免「计数与限制」，**不豁免**「订单留档」与「投诉受理」。
-7. **§0.2 通知渠道**：仅站内通知，还是同时发邮件？（当前系统无邮件通道）
+7. **§0.2 通知渠道**：业务事件目前只走站内通知；账号安全类（邮箱验证、密码重置）额外发确认邮件，邮件通道见 `docs/runbook.md` §2.2。
 
 ---
 
@@ -365,6 +367,7 @@
 | §4.7 发单方取消（v19） | `rules.mjs#BUYER_CANCEL_LIMITS`、`service.mjs#recordBuyerCancel`、`orders/service.mjs#cancelOrder` | 只对 CLAIMED / IN_PROGRESS 计数；3 次 2h、5 次 24h，与 §4 违约分开 | `buyer-cancel`（4 项） |
 | §3.7 超时未开始（v19） | `rules.mjs#NO_START_LIMITS`、`service.mjs#recordProviderNoStart`、`orders/service.mjs#sweepExpiredOrders` | 自动释放时在写锁外记账；幂等键 = 订单 + 用户 + 抢单时间 | `claim-no-start`（4 项） |
 | §6 通知中心（v19 / v21） | `src/notify/{store,service,routes}.mjs`、`assets/notify.js`、`orders/service.mjs#notifyQuietly` | v19：接单/回复/评价/处罚申诉 4 类；v21 扩到 7 类，补完成/取消/释放三个订单后半程事件，接在完成、取消、放弃、自动释放、超时关闭、批量封禁六处；合并键 `orderId`；每用户 200 条上限；私信不重复通知 | `notifications`（5 项）、`order-notices`（5 项） |
+| §6 通知中心（v23） | `src/notify/service.mjs`、`orders/service.mjs#addOrderProof`、`auth/routes.mjs` | 7 → 10 类：凭证上传通知发单方；邮箱验证与密码重置各留一条账号安全通知；改密额外发确认邮件 | `orders-proof-reclaim`、`email-flow` |
 | v21 关注上限与频控 | `src/social/service.mjs#MAX_FOLLOWING / followLimiter` | 上限默认 500（写锁内判，取关即释放额度）；10 秒 10 次 / 1 分钟 30 次，超限 429 + `retry-after` | `social-limits`（2 项） |
 | v21 称呼与敏感词 | `src/moderation/display-name.mjs`、`sensitive.mjs#findHit`、`src/auth/routes.mjs#handleRegister` | 昵称过敏感词 + 官方保留词 + 零宽/控制字符拒绝，长度按可见字符算；敏感词匹配先剥 Cf 类零宽，再去标点做二次匹配 | `display-name`（5 项）、`sensitive-words`（3 项） |
 | §3.5 申诉上限与频控（v19） | `rules.mjs#APPEAL_LIMITS`、`src/risk/ratelimit.mjs`、`service.mjs#appealPenalty` | `appealCount` 落库，2 次用尽 409；1 分钟 3 次 / 1 小时 10 次，超限 429 + `Retry-After` | `risk-control` §3.5（2 项） |

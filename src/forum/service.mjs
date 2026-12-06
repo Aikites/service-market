@@ -15,6 +15,7 @@ import { readStore as readAuthStore } from '../auth/store.mjs';
 import { assertClean } from '../moderation/sensitive.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { createReport } from '../reports/service.mjs';
+import { reclaimUploads } from '../uploads/reclaim.mjs';
 import { imageExists } from '../uploads/service.mjs';
 import { likeLimiter, postLimiter, replyLimiter } from './ratelimit.mjs';
 import { THREAD_STATUS, ensureStore, mutateStore, newId, readStore } from './store.mjs';
@@ -396,7 +397,7 @@ export async function editThread({ threadId, userId, title, content, images } = 
   const viewer = requireActor(userId);
   await ensureStore();
 
-  return mutateStore((store) => {
+  const result = await mutateStore((store) => {
     const thread = findPublishedThread(store, threadId);
     if (thread.authorId !== viewer) throw new HttpError(403, '只有作者可以编辑自己的帖子');
     assertEditWindow(thread.createdAt);
@@ -408,6 +409,8 @@ export async function editThread({ threadId, userId, title, content, images } = 
     const nextContent = content === undefined ? thread.content : assertContent(content);
     assertClean(`${nextTitle}\n${nextContent}`, '标题或正文');
     const nextImages = images === undefined ? thread.images || [] : checkImages(normalizeImages(images));
+    // 换掉的图在事务外回收：先落盘新引用，再删旧文件，顺序反了会把新图误判成孤儿。
+    const removedImages = (thread.images || []).filter((url) => !nextImages.includes(url));
 
     const now = nowIso();
     thread.title = nextTitle;
@@ -423,8 +426,13 @@ export async function editThread({ threadId, userId, title, content, images } = 
       ...toSummary(thread, ctx),
       content: thread.content,
       boardName: board ? board.name : thread.boardSlug,
+      removedImages,
     };
   });
+
+  if (result.removedImages.length) reclaimUploads(result.removedImages);
+  delete result.removedImages;
+  return result;
 }
 
 export async function editReply({ replyId, userId, content } = {}) {
@@ -481,7 +489,7 @@ export async function deleteThread({ threadId, userId } = {}) {
   const viewer = requireActor(userId);
   await ensureStore();
 
-  return mutateStore((store) => {
+  const result = await mutateStore((store) => {
     const thread = store.threads.find((item) => item.id === threadId);
     if (!thread || thread.status !== THREAD_STATUS.PUBLISHED) {
       throw new HttpError(404, '帖子不存在或已删除');
@@ -491,6 +499,9 @@ export async function deleteThread({ threadId, userId } = {}) {
     }
 
     const now = nowIso();
+    // 先摘掉图片引用：软删除记录留着，图不该继续占磁盘和配额。
+    const images = Array.isArray(thread.images) ? thread.images.slice() : [];
+    thread.images = [];
     thread.status = THREAD_STATUS.DELETED;
     thread.updatedAt = now;
     // 回复同样软删除：只改 status，不物理删除记录。
@@ -498,15 +509,18 @@ export async function deleteThread({ threadId, userId } = {}) {
       if (reply.threadId === thread.id) reply.status = THREAD_STATUS.DELETED;
     }
 
-    return { threadId: thread.id, deleted: true };
+    return { threadId: thread.id, deleted: true, images };
   });
+
+  if (result.images.length) reclaimUploads(result.images);
+  return { threadId: result.threadId, deleted: true };
 }
 
 // 管理员删帖：不校验作者，其余行为与作者删帖一致（软删除，回复一并隐藏）。
 export async function deleteThreadAsAdmin({ threadId } = {}) {
   await ensureStore();
 
-  return mutateStore((store) => {
+  const result = await mutateStore((store) => {
     const thread = store.threads.find((item) => item.id === threadId);
     if (!thread) throw new HttpError(404, '帖子不存在');
     if (thread.status === THREAD_STATUS.DELETED) {
@@ -514,14 +528,19 @@ export async function deleteThreadAsAdmin({ threadId } = {}) {
     }
 
     const now = nowIso();
+    const images = Array.isArray(thread.images) ? thread.images.slice() : [];
+    thread.images = [];
     thread.status = THREAD_STATUS.DELETED;
     thread.updatedAt = now;
     for (const reply of store.replies) {
       if (reply.threadId === thread.id) reply.status = THREAD_STATUS.DELETED;
     }
 
-    return { threadId: thread.id, deleted: true };
+    return { threadId: thread.id, deleted: true, images };
   });
+
+  if (result.images.length) reclaimUploads(result.images);
+  return { threadId: result.threadId, deleted: true };
 }
 
 // 管理员置顶：只对仍公开的帖子生效。取消置顶后 pinned=false，排序自然回落。
@@ -549,11 +568,14 @@ export async function hideThreadsOfAuthor({ authorId } = {}) {
   const author = requireActor(authorId);
   await ensureStore();
 
-  return mutateStore((store) => {
+  const result = await mutateStore((store) => {
     const now = nowIso();
     const hidden = new Set();
+    const images = [];
     for (const thread of store.threads) {
       if (thread.authorId !== author || thread.status !== THREAD_STATUS.PUBLISHED) continue;
+      if (Array.isArray(thread.images)) images.push(...thread.images);
+      thread.images = [];
       thread.status = THREAD_STATUS.DELETED;
       thread.updatedAt = now;
       thread.hiddenByBan = true;
@@ -566,8 +588,11 @@ export async function hideThreadsOfAuthor({ authorId } = {}) {
       reply.status = THREAD_STATUS.DELETED;
       replies += 1;
     }
-    return { threads: hidden.size, replies };
+    return { threads: hidden.size, replies, images };
   });
+
+  if (result.images.length) reclaimUploads(result.images);
+  return { threads: result.threads, replies: result.replies };
 }
 
 // 举报帖子：只能举报别人仍可见的帖子；同一人对同一帖只保留一条待处理举报。

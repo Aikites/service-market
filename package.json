@@ -32,6 +32,7 @@
     "chain": "node chain/loop.mjs",
     "seed": "node scripts/seed.mjs",
     "backup": "node scripts/backup.mjs",
+    "uploads:gc": "node scripts/uploads-gc.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "hooks:remove": "git config --unset core.hooksPath"
   },

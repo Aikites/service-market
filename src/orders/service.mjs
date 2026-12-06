@@ -12,6 +12,7 @@
 //   - 违约订单只改状态为 BUYER_BREACH / PROVIDER_BREACH 并冻结，禁止物理删除；
 //   - 订单与论坛彻底分离：发单/改单/删单都不再读写论坛数据。
 
+import { randomBytes } from 'node:crypto';
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
@@ -29,6 +30,7 @@ import {
 import { assertTransition, isBreach } from './status.mjs';
 import { mutateStore, newOrderId, readStore } from './store.mjs';
 import { assertOrderId, MAX_ORDER_PROOFS, normalizeOrderImages, validateCreateOrder } from './validation.mjs';
+import { reclaimUploads } from '../uploads/reclaim.mjs';
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);
@@ -136,6 +138,8 @@ function publicOrder(order, users, { viewerId = null } = {}) {
     // 但不额外暴露上传者 id（凭证里的 by 已脱敏成昵称）。
     images: Array.isArray(order.images) ? order.images : [],
     proofs: (Array.isArray(order.proofs) ? order.proofs : []).map((proof) => ({
+      // 老数据没有 id，按 url 删；新数据带 id，前端展示也更稳。
+      id: proof.id || null,
       url: proof.url,
       by: anonymous ? null : proof.by || null,
       byName: displayName(users, proof.by),
@@ -773,9 +777,11 @@ export async function updateOrder({ orderId, userId, body }) {
   await sweepExpiredOrders();
   const source = body && typeof body === 'object' ? body : {};
 
+  let removedImages = [];
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
     assertOrderEditable(order, userDirectory(), userId);
+    const beforeImages = Array.isArray(order.images) ? order.images.slice() : [];
 
     const data = validateCreateOrder({
       title: source.title === undefined ? order.title : source.title,
@@ -798,10 +804,12 @@ export async function updateOrder({ orderId, userId, body }) {
     // 附图只在"还没被接走"时可改：换图等于改需求，接单人看到的内容必须与接单时一致。
     const nextImages = normalizeOrderImages(source.images);
     if (nextImages !== undefined) order.images = nextImages;
+    removedImages = beforeImages.filter((url) => !(order.images || []).includes(url));
     order.updatedAt = nowIso();
     return order;
   });
 
+  if (removedImages.length) reclaimUploads(removedImages);
   return publicOrder(updated, userDirectory(), { viewerId: userId });
 }
 
@@ -816,6 +824,7 @@ export async function addOrderProof({ orderId, userId, images } = {}) {
   }
   await sweepExpiredOrders();
 
+  let addedCount = 0;
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
     if (order.providerId !== userId) throw new HttpError(403, '只有接单人可以上传服务凭证');
@@ -832,11 +841,53 @@ export async function addOrderProof({ orderId, userId, images } = {}) {
     }
 
     const at = nowIso();
-    order.proofs = existing.concat(fresh.map((url) => ({ url, by: userId, at })));
+    order.proofs = existing.concat(
+      fresh.map((url) => ({ id: `prf_${randomBytes(6).toString('base64url')}`, url, by: userId, at }))
+    );
     order.updatedAt = at;
+    addedCount = fresh.length;
     return order;
   });
 
+  await notifyQuietly({
+    userId: updated.buyerId,
+    type: NOTIFY_TYPE.ORDER_PROOF,
+    title: '收到服务凭证',
+    body: `「${updated.title}」的接单人上传了 ${addedCount} 张服务凭证`,
+    link: `/orders/${updated.id}`,
+    mergeKey: updated.id,
+    meta: { orderId: updated.id },
+  });
+
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
+}
+
+// 接单人删除自己传的凭证：只在服务进行中允许，完成/取消后凭证是举证材料，不能撤。
+// 删引用后立刻尝试回收文件（没有别处引用才真删），配额同步释放。
+export async function deleteOrderProof({ orderId, userId, url } = {}) {
+  const id = assertOrderId(orderId);
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  const target = typeof url === 'string' ? url.trim() : '';
+  if (!/^\/uploads\/[A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif)$/.test(target)) {
+    throw new HttpError(400, '凭证地址不合法');
+  }
+  await sweepExpiredOrders();
+
+  const updated = await mutateStore((store) => {
+    const order = findOrder(store, id);
+    if (order.providerId !== userId) throw new HttpError(403, '只有接单人可以删除凭证');
+    if (order.status !== 'CLAIMED' && order.status !== 'IN_PROGRESS') {
+      throw new HttpError(409, '服务完成或订单关闭后凭证不能再删除');
+    }
+    const existing = Array.isArray(order.proofs) ? order.proofs : [];
+    const index = existing.findIndex((proof) => proof.url === target);
+    if (index < 0) throw new HttpError(404, '凭证不存在');
+    order.proofs = existing.slice(0, index).concat(existing.slice(index + 1));
+    order.updatedAt = nowIso();
+    return order;
+  });
+
+  reclaimUploads([target]);
   return publicOrder(updated, userDirectory(), { viewerId: userId });
 }
 
@@ -948,6 +999,7 @@ export async function deleteOrder({ orderId, userId }) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   await sweepExpiredOrders();
 
+  const removed = [];
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
     if (order.status === 'DELETED') throw new HttpError(404, '订单不存在');
@@ -959,12 +1011,20 @@ export async function deleteOrder({ orderId, userId }) {
     }
 
     const now = nowIso();
+    // 删除即放弃图片：连同凭证一起摘掉引用，文件在校验无别处引用后立即回收。
+    if (Array.isArray(order.images)) removed.push(...order.images);
+    for (const proof of Array.isArray(order.proofs) ? order.proofs : []) {
+      if (proof && proof.url) removed.push(proof.url);
+    }
+    order.images = [];
+    order.proofs = [];
     order.status = 'DELETED';
     order.deletedAt = now;
     order.updatedAt = now;
     return order;
   });
 
+  if (removed.length) reclaimUploads(removed);
   return { orderId: updated.id, deleted: true };
 }
 

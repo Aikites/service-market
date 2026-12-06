@@ -13,9 +13,12 @@ export const NOTIFY_TYPE = {
   ORDER_COMPLETED: 'ORDER_COMPLETED', // 我接的单被发单方确认完成
   ORDER_CANCELLED: 'ORDER_CANCELLED', // 我参与的单被取消 / 接单人中途退出
   ORDER_RELEASED: 'ORDER_RELEASED', // 我的单被放回大厅（主动放弃或超时自动释放）
+  ORDER_PROOF: 'ORDER_PROOF', // 接单人上传了服务凭证
   FORUM_REPLY: 'FORUM_REPLY', // 帖子收到回复
   REVIEW_RECEIVED: 'REVIEW_RECEIVED', // 收到评价
   RISK_NOTICE: 'RISK_NOTICE', // 风控处罚 / 申诉结果
+  ACCOUNT_VERIFIED: 'ACCOUNT_VERIFIED', // 邮箱验证通过
+  PASSWORD_CHANGED: 'PASSWORD_CHANGED', // 密码被重置 / 修改
 };
 
 // 每用户保留条数上限：单实例文件存储，控制单文件体积比精确归档更重要。

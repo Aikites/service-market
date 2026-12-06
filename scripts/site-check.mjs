@@ -11,7 +11,7 @@
 // 退出码：0 全部通过；1 有失败项（会列出名字与原因）。
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,6 +136,7 @@ function client(base) {
     post: (pathname, body, cookie, headers) => request(pathname, { method: 'POST', body, cookie, headers }),
     patch: (pathname, body, cookie) => request(pathname, { method: 'PATCH', body, cookie }),
     del: (pathname, cookie) => request(pathname, { method: 'DELETE', cookie }),
+    delBody: (pathname, body, cookie) => request(pathname, { method: 'DELETE', body, cookie }),
   };
 }
 
@@ -155,7 +156,22 @@ async function register(api, name) {
     id: payload.user.id,
     email,
     cookie: (response.headers.get('set-cookie') || '').split(';')[0],
+    verificationSent: payload.verificationSent === true,
   };
+}
+
+function latestMail(server, needle) {
+  const dir = join(server.dir, 'outbox');
+  if (!existsSync(dir)) return null;
+  const rows = readdirSync(dir)
+    .filter((name) => name.endsWith('.eml'))
+    .map((name) => {
+      const file = join(dir, name);
+      return { file, mtime: statSync(file).mtimeMs, text: readFileSync(file, 'utf8') };
+    })
+    .filter((row) => row.text.includes(needle))
+    .sort((a, b) => b.mtime - a.mtime);
+  return rows[0] || null;
 }
 
 async function login(api, email, password) {
@@ -227,7 +243,26 @@ async function main() {
       state.stranger = await register(api, '巡检路人');
       const me = await api.get('/api/auth/me', state.buyer.cookie);
       expect(me.status === 200 && me.payload.user.id === state.buyer.id, 'auth/me 不一致');
+      expect(me.payload.user.emailVerified === false, '新注册账号不应默认已验证');
       return '3 个账号';
+    });
+
+    await check('邮箱验证：邮件可达且令牌一次性', async () => {
+      const user = await register(api, '巡检邮箱验证');
+      expect(user.verificationSent === true, '注册没有发出验证邮件');
+      const mail = latestMail(server, user.email);
+      expect(mail, 'outbox 里没有该用户的验证邮件');
+      expect(mail.text.includes('验证你的邮箱'), '邮件主题不对');
+      const token = /\/verify-email\?token=([A-Za-z0-9_-]+)/.exec(mail.text);
+      expect(token, '邮件里没有可用令牌');
+
+      const verified = await api.post('/api/auth/verify-email', { token: token[1] });
+      expect(verified.status === 200, `验证 ${verified.status}: ${JSON.stringify(verified.payload)}`);
+      expect(verified.payload.user.emailVerified === true, '验证后 emailVerified 不为 true');
+
+      const replay = await api.post('/api/auth/verify-email', { token: token[1] });
+      expect(replay.status === 400, `令牌重放 ${replay.status}`);
+      return 'outbox → 验证 → 重放 400';
     });
 
     await check('匿名资料不返回 role，登录用户字段一致', async () => {
@@ -319,6 +354,28 @@ async function main() {
       return '状态机与权限正确';
     });
 
+    await check('服务凭证可删除且立即回收文件', async () => {
+      const created = await api.post('/api/orders', orderBody({ title: '巡检凭证删除订单' }), state.buyer.cookie);
+      expect(created.status === 201, `建单 ${created.status}`);
+      const id = created.payload.order.id;
+      const claim = await api.post(`/api/orders/${id}/claim`, {}, state.provider.cookie);
+      expect(claim.status === 200, `接单 ${claim.status}`);
+
+      const upload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.provider.cookie);
+      expect(upload.status === 201, `上传 ${upload.status}`);
+      const url = upload.payload.url;
+      const proof = await api.post(`/api/orders/${id}/proofs`, { images: [url] }, state.provider.cookie);
+      expect(proof.status === 200, `传凭证 ${proof.status}`);
+
+      const byBuyer = await api.delBody(`/api/orders/${id}/proofs`, { url }, state.buyer.cookie);
+      expect(byBuyer.status === 403, `发单方删凭证 ${byBuyer.status}`);
+      const removed = await api.delBody(`/api/orders/${id}/proofs`, { url }, state.provider.cookie);
+      expect(removed.status === 200, `接单人删凭证 ${removed.status}`);
+      expect(removed.payload.order.proofs.length === 0, '凭证没有删掉');
+      expect((await api.getRaw(url)).status === 404, '凭证文件没有被回收');
+      return '细节权限与回收正确';
+    });
+
     await check('论坛发帖 / 回复 / 点赞', async () => {
       const thread = await api.post(
         '/api/forum/threads',
@@ -332,6 +389,23 @@ async function main() {
       const like = await api.post(`/api/forum/threads/${state.threadId}/like`, {}, state.provider.cookie);
       expect(like.status === 200, `点赞 ${like.status}`);
       return state.threadId;
+    });
+
+    await check('删帖同时回收附图', async () => {
+      const upload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.buyer.cookie);
+      expect(upload.status === 201, `上传 ${upload.status}`);
+      const url = upload.payload.url;
+      const thread = await api.post(
+        '/api/forum/threads',
+        { boardSlug: 'chat', title: '巡检待删帖附图', content: '这条帖子带一张图，删除后图片也应该一起回收。', images: [url] },
+        state.buyer.cookie
+      );
+      expect(thread.status === 201, `发帖 ${thread.status}: ${JSON.stringify(thread.payload)}`);
+      const id = thread.payload.thread.id;
+      const del = await api.del(`/api/forum/threads/${id}`, state.buyer.cookie);
+      expect(del.status === 200, `删帖 ${del.status}`);
+      expect((await api.getRaw(url)).status === 404, '删帖后图片仍可访问');
+      return '文件已回收';
     });
 
     await check('后台置顶入口生效并能取消', async () => {
@@ -399,17 +473,21 @@ async function main() {
       return '昵称 / 零宽';
     });
 
-    await check('订单删除后匿名 404，且不影响论坛', async () => {
-      const created = await api.post('/api/orders', orderBody({ title: '巡检待删除订单' }), state.buyer.cookie);
+    await check('订单删除后匿名 404，附图回收且不影响论坛', async () => {
+      const upload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.buyer.cookie);
+      expect(upload.status === 201, `上传 ${upload.status}`);
+      const url = upload.payload.url;
+      const created = await api.post('/api/orders', orderBody({ title: '巡检待删除订单', images: [url] }), state.buyer.cookie);
       expect(created.status === 201, `建单 ${created.status}`);
       const id = created.payload.order.id;
       const removed = await api.del(`/api/orders/${id}`, state.buyer.cookie);
       expect(removed.status === 200, `删单 ${removed.status}`);
       const gone = await api.get(`/api/orders/${id}`);
       expect(gone.status === 404, `删单后详情 ${gone.status}`);
+      expect((await api.getRaw(url)).status === 404, '删单后附图仍可访问');
       const thread = await api.get(`/api/forum/threads/${state.threadId}`);
       expect(thread.status === 200, '论坛帖子被订单操作影响');
-      return '软删除 + 解耦';
+      return '软删除 + 附图回收 + 解耦';
     });
   } finally {
     await server.stop();

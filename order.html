@@ -73,6 +73,11 @@
       .proof-box { margin-top:16px; padding:14px; border:1px dashed rgba(56,189,248,.35); border-radius:12px; background:rgba(56,189,248,.05); }
       .proof-box h3 { margin:0 0 4px; font-size:14px; }
       .proof-box input[type="file"] { margin-top:8px; padding:7px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; font-size:12.5px; width:100%; }
+      .proof-del { margin-left:6px; padding:1px 6px; border:1px solid rgba(251,113,133,.45); border-radius:6px; background:transparent; color:var(--bad); font:inherit; font-size:10.5px; cursor:pointer; }
+      .edit-thumbs { display:flex; flex-wrap:wrap; gap:8px; }
+      .edit-thumb { position:relative; width:96px; height:96px; border:1px solid var(--line); border-radius:9px; overflow:hidden; background:#0a1222; }
+      .edit-thumb img { display:block; width:100%; height:100%; object-fit:cover; }
+      .edit-thumb button { position:absolute; top:2px; right:2px; width:22px; height:22px; border:0; border-radius:7px; background:rgba(8,13,26,.82); color:var(--bad); font:inherit; font-size:14px; line-height:1; cursor:pointer; }
     </style>
   </head>
   <body>
@@ -102,6 +107,7 @@
         let currentUser = null;
         let order = null;
         let editing = false;
+        let editImages = [];
         let reviewState = null;
         let reputation = {};
         let categories = [];
@@ -303,13 +309,15 @@
           if (!proofs.length && !canUpload) return "";
 
           let html = '<div class="proof-box"><h3>服务凭证</h3>'
-            + '<p class="muted" style="margin:0;font-size:11.5px">接单人上传的现场图，用来证明到场与完成情况；上传后不能删除。</p>';
+            + '<p class="muted" style="margin:0;font-size:11.5px">接单人上传的现场图，用来证明到场与完成情况；服务完成前可删除自己上传的凭证。</p>';
 
           if (proofs.length) {
             html += '<div class="gallery">' + proofs.map((proof, index) =>
               '<figure style="margin:0"><a href="' + escapeHtml(proof.url) + '" target="_blank" rel="noopener">'
               + '<img src="' + escapeHtml(proof.url) + '" alt="凭证 ' + (index + 1) + '" loading="lazy" /></a>'
-              + '<figcaption>' + escapeHtml(proof.byName || "接单人") + " · " + escapeHtml(dateText(proof.at)) + "</figcaption></figure>"
+              + '<figcaption>' + escapeHtml(proof.byName || "接单人") + " · " + escapeHtml(dateText(proof.at))
+              + (canUpload ? '<button type="button" class="proof-del" data-remove-proof="' + escapeHtml(proof.url) + '">删除</button>' : "")
+              + "</figcaption></figure>"
             ).join("") + "</div>";
           } else {
             html += '<p class="muted" style="margin:6px 0 0;font-size:12px">还没有上传凭证。</p>';
@@ -324,7 +332,17 @@
           return html + "</div>";
         }
 
-        function editForm() {          return '<form class="edit" id="edit-form">'
+        // 编辑表单里的附图：改需求时换图等于改交付内容，只允许在 OPEN 阶段改。
+        function editThumbsHtml() {
+          if (!editImages.length) return '<p class="muted" style="margin:6px 0 0;font-size:11.5px">还没有现场图。</p>';
+          return editImages.map((url) =>
+            '<div class="edit-thumb"><img src="' + escapeHtml(url) + '" alt="现场图" loading="lazy" />'
+            + '<button type="button" data-remove-edit-image="' + escapeHtml(url) + '" aria-label="移除这张图">×</button></div>'
+          ).join("");
+        }
+
+        function editForm() {
+          return '<form class="edit" id="edit-form">'
             + '<label>标题<input name="title" maxlength="80" value="' + escapeHtml(order.title) + '" required /></label>'
             + '<label>描述<textarea name="description" maxlength="1000" required>' + escapeHtml(order.description) + '</textarea></label>'
             + '<div class="row">'
@@ -335,6 +353,9 @@
             + '<label>预算（元）<input name="priceCents" type="number" min="0.01" max="1000000" step="0.01" value="' + (Number(order.priceCents) / 100).toFixed(2) + '" required /></label>'
             + '<label>期望时间<input name="scheduledAt" type="datetime-local" value="' + escapeHtml(toLocalInput(order.scheduledAt)) + '" /></label>'
             + '</div>'
+            + '<div><span class="muted" style="font-size:12px">现场图片（最多 3 张，保存后生效）</span>'
+            + '<div class="edit-thumbs" style="margin-top:8px">' + editThumbsHtml() + '</div>'
+            + '<label style="margin-top:10px">补充图片<input id="edit-image-input" type="file" accept="image/*" multiple /></label></div>'
             + '<div class="actions" style="margin-top:4px"><button class="button primary" type="submit">保存修改</button>'
             + '<button class="button" id="edit-cancel" type="button">放弃</button></div>'
             + "</form>";
@@ -410,6 +431,22 @@
               event.target.value = "";
             });
           }
+          for (const button of $("panel").querySelectorAll("[data-remove-proof]")) {
+            button.addEventListener("click", () => removeProof(button.dataset.removeProof));
+          }
+          const editInput = $("edit-image-input");
+          if (editInput) {
+            editInput.addEventListener("change", (event) => {
+              uploadEditImages(event.target.files);
+              event.target.value = "";
+            });
+          }
+          for (const button of $("panel").querySelectorAll("[data-remove-edit-image]")) {
+            button.addEventListener("click", () => {
+              editImages = editImages.filter((url) => url !== button.dataset.removeEditImage);
+              render();
+            });
+          }
         }
 
         function compressImage(file) {
@@ -480,6 +517,64 @@
           }
         }
 
+        // 服务完成前，接单人可删掉传错的凭证；文件与该条配额在服务端一并回收。
+        async function removeProof(url) {
+          if (!window.confirm("删除这张凭证？服务完成前才能删，删除后无法恢复。")) return;
+          setMessage("删除中…");
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/proofs", {
+              method: "DELETE",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ url }),
+            });
+            if (response.status === 401) {
+              window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+              return;
+            }
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "删除失败", "error");
+              return;
+            }
+            order = payload.order;
+            setMessage("凭证已删除", "ok");
+            render();
+          } catch {
+            setMessage("网络错误", "error");
+          }
+        }
+
+        // 编辑订单时的补图：先上传拿到地址，点「保存修改」才真正写进订单。
+        async function uploadEditImages(files) {
+          const slots = 3 - editImages.length;
+          if (slots <= 0) {
+            setMessage("现场图最多 3 张", "error");
+            return;
+          }
+          const picked = Array.from(files || []).slice(0, slots);
+          if (!picked.length) return;
+          setMessage("上传图片中…");
+          for (const file of picked) {
+            try {
+              const dataUrl = await compressImage(file);
+              const { response, payload } = await api("/api/uploads/image", {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ data: dataUrl.split(",")[1] }),
+              });
+              if (response.status === 401) {
+                window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+                return;
+              }
+              if (!response.ok || !payload.ok) throw new Error(payload.error || "上传失败");
+              editImages.push(payload.url);
+            } catch (error) {
+              setMessage(error.message || "上传失败", "error");
+            }
+          }
+          setMessage("图片已上传，点「保存修改」后生效", "ok");
+          render();
+        }
+
         async function saveReview(event) {
           event.preventDefault();
           const data = new FormData(event.target);
@@ -524,6 +619,8 @@
             location: String(data.get("location") || "").trim(),
             category: String(data.get("category") || ""),
             priceCents: Math.round(Number(data.get("priceCents")) * 100),
+            // 编辑阶段只允许 OPEN，附图可以改；空数组表示删掉全部现场图。
+            images: editImages.slice(0, 3),
           };
           const scheduled = String(data.get("scheduledAt") || "");
           if (scheduled) payload.scheduledAt = new Date(scheduled).toISOString();
@@ -557,7 +654,12 @@
         }
 
         async function act(action) {
-          if (action === "toggle-edit") { editing = !editing; render(); return; }
+          if (action === "toggle-edit") {
+            editing = !editing;
+            editImages = editing ? (order.images || []).slice() : [];
+            render();
+            return;
+          }
           if (!currentUser) {
             window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
             return;

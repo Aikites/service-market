@@ -8,6 +8,7 @@
 - 原子写：`tmp + rename`，同进程写操作用 Promise 队列串行（与 `src/auth/store.mjs` 同一思路）。
 - 首次访问且文件不存在时自动写入三个板块：`tech`（技术交流）、`demand`（需求讨论）、`chat`（闲聊灌水）。
 - 帖子/回复**不物理删除**：删除只把 `status` 改成 `DELETED`，列表与详情一律只返回 `PUBLISHED`。
+  但**附图引用会清空并回收文件**：删帖后图片 URL 立即 404，配额同步释放。
 - 明确限制：v0 单实例文件存储，多进程/多实例会互相覆盖；不是生产数据库。
 
 ```json
@@ -73,7 +74,7 @@
 
 | 字段 | 谁能写 | 数量 | 时机 |
 |---|---|---|---|
-| `images`（发单附图） | 发单方 | ≤ 3 | 建单时；`PATCH` 也接受该字段（订单仍 `OPEN` 时），但页面暂未开放编辑入口 |
+| `images`（发单附图） | 发单方 | ≤ 3 | 建单时；`PATCH` 可改（订单仍 `OPEN` 时），详情页编辑表单可查看/删除/补传 |
 | `proofs`（服务凭证） | 该单接单人 | ≤ 4（累计） | `CLAIMED` / `IN_PROGRESS` 期间，`POST /api/orders/:id/proofs { images }` |
 
 - 两类图片都必须是本站 `/uploads/<name>` 且文件真实存在，伪造地址 400，重复上传 409；
@@ -82,7 +83,14 @@
 - 上传有每用户配额（默认 20MB / 100 张，可用 `UPLOAD_USER_QUOTA_BYTES`、
   `UPLOAD_USER_MAX_FILES` 调整），超限 413，且不会产生文件；
 - 匿名访客能看到图片与凭证图，但 `proofs[].by` 为 `null`，只给昵称；
-- 订单取消或违约后不再接受新凭证；凭证暂不支持删除（上传前可移除选中项）。
+- 订单取消或违约后不再接受新凭证；
+- **凭证可删**：`DELETE /api/orders/:id/proofs { url }`，只有该单接单人、只在
+  `CLAIMED` / `IN_PROGRESS` 期间可删；完成/取消后凭证是举证材料，返回 409；
+- **删图即回收**：删单、删帖、删凭证、编辑时换图，都会在事务落盘后删除不再被任何数据引用的
+  文件并释放配额；未提交表单留下的孤图由 GC 兜底（默认 24 小时宽限，每 12 小时一次）。
+
+> 回收顺序是「先改引用、后删文件」：反过来的话，新图还没落库就会被当成孤儿删掉。
+> 回收前会重新扫一遍全站引用，任一数据文件读不出来就整体放弃，宁可留着也不误删。
 
 ## 4. 测试
 
@@ -91,9 +99,13 @@
 - `tests/site/forum-delete.test.mjs`：作者软删除后列表/详情不可见、非作者 403、重复删除 404。
 - `tests/site/orders-forum-separation.test.mjs`：建单/改单/删单不改论坛数据，论坛发帖也不影响订单。
 - `tests/site/orders-images.test.mjs`：订单附图与服务凭证的权限、数量上限与状态边界。
+- `tests/site/orders-proof-reclaim.test.mjs`：凭证通知、删除权限、完成后的锁定与文件回收。
+- `tests/site/order-edit-images.test.mjs`：编辑订单换图/清空/上限，旧图立即回收。
+- `tests/site/uploads-reclaim.test.mjs`：删帖删单回收、GC 宽限期与账本清理。
+- `tests/auth/email-flow.test.mjs`：注册验证邮件、令牌一次性、找回密码与安全通知。
 - `tests/site/forum-pin.test.mjs`：后台置顶入口、类型校验与列表排序。
 - `tests/site/uploads-metadata.test.mjs`：EXIF/PNG 文本块剥离、配额上限。
 - `tests/site/profile-privacy.test.mjs`：公开资料不下发 `role`。
-- `scripts/site-check.mjs`：全站巡检（临时目录 + 随机端口，18 项端到端断言，不碰仓库 data/）。
+- `scripts/site-check.mjs`：全站巡检（临时目录 + 随机端口，21 项端到端断言，不碰仓库 data/）。
 
 测试统一用临时 `AUTH_DATA_FILE` + `FORUM_DATA_FILE`，不写仓库 `data/`。

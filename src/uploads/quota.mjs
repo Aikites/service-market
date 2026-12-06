@@ -134,3 +134,21 @@ export function recordUpload({ name, userId, bytes } = {}) {
     return false;
   }
 }
+
+// 文件被删后把配额还回去。索引里本来就没有这条时静默返回 0，
+// 让调用方可以安全地对历史文件（索引出现之前上传的）也调用一次。
+export function forgetFiles(names) {
+  const target = new Set(Array.isArray(names) ? names : [names]);
+  if (!target.size) return 0;
+  try {
+    const index = readIndex();
+    const before = index.files.length;
+    index.files = index.files.filter((item) => !target.has(item.name));
+    const dropped = before - index.files.length;
+    if (dropped > 0) writeIndex(index);
+    return dropped;
+  } catch (error) {
+    console.error('[uploads] 配额账本清理失败:', error && error.message ? error.message : error);
+    return 0;
+  }
+}
