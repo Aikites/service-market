@@ -20,6 +20,7 @@ import { handleSocialRoute } from './src/social/routes.mjs';
 import { handleUploadRoute, serveUpload } from './src/uploads/routes.mjs';
 import { handleNotifyRoute } from './src/notify/routes.mjs';
 import { checkDataHealth } from './src/health.mjs';
+import { trustedProxies } from './src/net/client-ip.mjs';
 import { isDataError } from './src/storage/data-error.mjs';
 import {
   buildBudgetContext,
@@ -655,9 +656,22 @@ async function handle(req, res) {
   }
 }
 
+let proxyHintShown = false;
+
 const server = createServer((req, res) => {
   const acceptEncoding = String((req.headers && req.headers['accept-encoding']) || '');
   res.gzipOk = req.method === 'GET' && /\bgzip\b/i.test(acceptEncoding);
+
+  // 反代/隧道在跑但没开 TRUST_PROXY 时，全站会被记成代理 IP，风控按 IP 的额度等于共用。
+  // 这种情况只在日志里提示一次，不拦截请求（提示本身不能变成新的故障点）。
+  if (!proxyHintShown) {
+    const headers = req.headers || {};
+    const forwarded = headers['cf-connecting-ip'] || headers['x-real-ip'] || headers['x-forwarded-for'];
+    if (forwarded && !trustedProxies()) {
+      proxyHintShown = true;
+      console.warn('[net] 收到转发头但 TRUST_PROXY 未开启：客户端 IP 会记成代理地址，按 IP 的限流/风控会失效');
+    }
+  }
 
   handle(req, res).catch((error) => {
     console.error('[http] 请求处理失败:', error && error.stack ? error.stack : error);
@@ -668,6 +682,30 @@ const server = createServer((req, res) => {
     }
   });
 });
+
+function startupDiagnostics(actualPort) {
+  const proxies = trustedProxies();
+  if (proxies) {
+    console.log(`[net] TRUST_PROXY 已开启，可信代理：${[...proxies].join(', ')}`);
+  } else if (HOST === '0.0.0.0' || HOST === '::') {
+    console.warn('[net] 监听 0.0.0.0 但 TRUST_PROXY 未开启：若前面有 cloudflared/Nginx，客户端 IP 会全部记成代理地址');
+  }
+
+  const smtpHost = String(process.env.SMTP_HOST || '').trim();
+  const exposed = HOST === '0.0.0.0' || HOST === '::';
+  if (smtpHost) {
+    const port = process.env.SMTP_PORT || (process.env.SMTP_SECURE === '1' ? '465' : '587');
+    const tls = process.env.SMTP_SECURE === '1' || String(port) === '465' ? 'implicit TLS' : '明文+STARTTLS';
+    console.log(`[mail] SMTP 通道：${smtpHost}:${port}（${tls}），发件人 ${process.env.SMTP_FROM || 'no-reply@localhost'}`);
+  } else if (exposed) {
+    console.warn('[mail] 未配置 SMTP_HOST：验证邮件/找回密码只写 outbox，用户收不到；上线前配好并跑 node scripts/mail-check.mjs --to <邮箱>');
+  } else {
+    console.log('[mail] 未配置 SMTP_HOST，走 outbox 落盘（本地开发正常）');
+  }
+
+  console.log(`[uploads] 图片目录：${process.env.UPLOAD_DIR || 'data/uploads'}（备份脚本会一并打包，恢复时别忘了它）`);
+  console.log(`[http] 监听 http://${HOST}:${actualPort}`);
+}
 
 async function main() {
   try {
@@ -681,6 +719,7 @@ async function main() {
     const address = server.address();
     const actualPort = address && typeof address === 'object' ? address.port : PORT;
     console.log(`发单平台已启动: http://${HOST}:${actualPort}`);
+    startupDiagnostics(actualPort);
   });
 }
 

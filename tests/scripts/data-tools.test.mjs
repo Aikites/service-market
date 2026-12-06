@@ -2,7 +2,7 @@
 // 全部在系统临时目录里跑，不碰仓库 data/。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +98,8 @@ describe('数据备份', () => {
       MESSAGES_DATA_FILE: join(source, 'messages.json'),
       REVIEWS_DATA_FILE: join(source, 'reviews.json'),
       REPORTS_DATA_FILE: join(source, 'reports.json'),
+      // 备份会顺带打包图片目录，这里指向不存在的路径，避免把仓库 data/uploads 卷进用例
+      UPLOAD_DIR: join(dir, 'no-uploads'),
     };
 
     for (let index = 0; index < 3; index += 1) {
@@ -126,5 +128,55 @@ describe('数据备份', () => {
     const parsed = JSON.parse(manifest.stdout);
     expect(parsed.files).toHaveLength(5);
     expect(parsed.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256))).toBe(true);
+  }, 30000);
+
+  it('图片目录一并打包，manifest.uploads 记数量与 sha256', () => {
+    const source = join(dir, 'with-uploads');
+    const uploads = join(source, 'uploads');
+    const outDir = join(dir, 'backups-uploads');
+    mkdirSync(uploads, { recursive: true });
+    // 文件头为 PNG 的最小图，命名符合 /uploads/<name> 规则
+    const image = join(uploads, 'abcdefghijklmnop.png');
+    writeFileSync(
+      image,
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AL+2w0AAAAASUVORK5CYII=',
+        'base64'
+      )
+    );
+    // 命名不合规的文件不该进归档（上传目录里可能有误放的东西）
+    writeFileSync(join(uploads, 'notes.txt'), 'junk');
+    writeFileSync(join(source, 'auth.json'), '{"users":[]}');
+
+    const result = spawnSync(process.execPath, [join(ROOT, 'scripts', 'backup.mjs'), '--out', outDir, '--keep', '0'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        AUTH_DATA_FILE: join(source, 'auth.json'),
+        FORUM_DATA_FILE: join(source, 'forum.json'),
+        ORDERS_DATA_FILE: join(source, 'orders.json'),
+        MESSAGES_DATA_FILE: join(source, 'messages.json'),
+        REVIEWS_DATA_FILE: join(source, 'reviews.json'),
+        REPORTS_DATA_FILE: join(source, 'reports.json'),
+        UPLOAD_DIR: uploads,
+      },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('1 张图片');
+
+    const archive = readdirSync(outDir).find((name) => name.endsWith('.tar.gz'));
+    const listed = spawnSync('tar', ['-tzf', archive], { cwd: outDir, encoding: 'utf8' });
+    expect(listed.status).toBe(0);
+    expect(listed.stdout).toContain('./uploads/abcdefghijklmnop.png');
+    expect(listed.stdout).not.toContain('notes.txt');
+
+    const manifest = spawnSync('tar', ['-xzOf', archive, './manifest.json'], { cwd: outDir, encoding: 'utf8' });
+    const parsed = JSON.parse(manifest.stdout);
+    expect(parsed.uploads.count).toBe(1);
+    expect(parsed.uploads.files).toHaveLength(1);
+    expect(parsed.uploads.files[0].name).toBe('abcdefghijklmnop.png');
+    expect(parsed.uploads.files[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(parsed.uploads.skipped).toEqual([]);
   }, 30000);
 });

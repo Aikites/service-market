@@ -1,0 +1,132 @@
+# 运维手册（发单平台）
+
+> 面向：把本仓库跑在服务器上的人。命令都在项目根目录执行，`$APP` 指线上解包目录（当前为 `$HOME/app`）。
+> 环境变量清单见 `.env.example`；风控阈值语义见 `docs/risk-control.md`；接口与页面见 `docs/forum-orders.md`。
+
+## 1. 部署形态
+
+| 项 | 线上取值 | 说明 |
+|---|---|---|
+| 进程 | `node server.js`，tmux 会话 `site9022` | 断开 SSH 不停；watchdog 定时拉起 |
+| 监听 | `HOST=0.0.0.0 PORT=9022` | 只在前置反代/隧道存在时这样监听 |
+| 入口 | cloudflared 隧道或 Nginx → `127.0.0.1:9022` | 有反代就必须开 `TRUST_PROXY`，见 §2.1 |
+| 数据 | `$APP/data/*.json` + `$APP/data/uploads/` | JSON 原子写；图片独立目录 |
+| 备份 | `backups/data-<时间戳>.tar.gz` | 含 9 份 JSON + uploads + manifest |
+
+## 2. 必须显式配的四个开关
+
+### 2.1 TRUST_PROXY —— 不配等于风控失效
+
+`src/net/client-ip.mjs` 默认**忽略一切转发头**，只信 `socket.remoteAddress`。这在本地开发是对的，一旦前面挂了 cloudflared / Nginx，全站都会被记成 `127.0.0.1`：
+
+- 注册/登录的按 IP 闸变成全站共用一个额度；
+- §2.3 团伙识别、按 IP 的限流全部失效；
+- 日志里看不出异常，**只能靠启动诊断发现**。
+
+配法（可信代理是本机回环时最简单）：
+
+```bash
+TRUST_PROXY=1
+```
+
+反代不在本机时写精确 IP：`TRUST_PROXY=10.0.0.2,10.0.0.3`。
+
+判据：启动日志出现 `[net] TRUST_PROXY 已开启，可信代理：127.0.0.1, ::1`。若看到 `[net] 收到转发头但 TRUST_PROXY 未开启` 的告警，说明配漏了。
+
+### 2.2 SMTP_* —— 验证邮件与找回密码的唯一通道
+
+不配 `SMTP_HOST` 时邮件只写 `data/outbox`，接口照样返回成功，**用户永远收不到信**。上线前必须配好并自检：
+
+```bash
+# 协议级自检：本地起 SMTP sink，验 STARTTLS + AUTH LOGIN + DATA，不需要真实邮箱
+node scripts/mail-check.mjs --self-test
+
+# 真实投递自检：用当前 SMTP_* 真发一封
+SMTP_HOST=smtp.example.com SMTP_PORT=587 SMTP_USER=... SMTP_PASS=... \
+  node scripts/mail-check.mjs --to you@example.com
+```
+
+端口口径（别再靠 465/587 猜）：
+
+| 场景 | 配置 |
+|---|---|
+| 465（implicit TLS） | `SMTP_PORT=465`，可省 `SMTP_SECURE` |
+| 587（STARTTLS） | `SMTP_PORT=587`，留空 `SMTP_SECURE`，客户端会自动升级 |
+| 内网自签证书 | 追加 `SMTP_TLS_INSECURE=1`（公网禁用，启动会打警告） |
+
+`SMTP_HELO` 建议填发件域名，部分服务商要求 EHLO 域名与 From 一致，否则 550。
+
+### 2.3 SITE_ORIGIN —— 邮件链接不能靠猜
+
+验证邮件/重置链接按 `SITE_ORIGIN` 拼；不填则按请求 Host 推断，反代后容易拼出 `http://127.0.0.1:9022`。线上固定：
+
+```bash
+SITE_ORIGIN=https://your-domain.example
+```
+
+### 2.4 COOKIE_SECURE —— 只在反代不转发协议时手动开
+
+默认跟随请求协议（HTTPS 才加 Secure）。**若 TLS 在反代终结且不转发 `X-Forwarded-Proto`，保留默认会把登录挡在门外**，此时才设 `COOKIE_SECURE=1`。反过来，若你在 HTTP 上强设 `COOKIE_SECURE=1`，浏览器不会回传 Cookie，表现为「登录成功但立刻掉线」。
+
+## 3. 升级流程
+
+```bash
+# 1) 本地打包（不含 data/、backups/、deploy/、node_modules）
+tar -czf app.tar.gz --exclude=data --exclude=backups --exclude=deploy --exclude=node_modules .
+
+# 2) 上传后在服务器执行：先停服务 → 三重备份 → 解包到 app.new → 迁数据 → 切换 → 启动
+#    沿用已有的 r*_upgrade_*.sh 结构；核心是「切换前 data 已备份、切换后立即自检」
+
+# 3) 自检（缺一不可）
+curl -s http://127.0.0.1:9022/api/health          # {"ok":true,"data":"ok"}
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/            # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/api/orders  # 200/401 均可，不能 500
+node scripts/backup.mjs --dry-run                  # 确认 9 份 JSON + uploads 都在清单里
+```
+
+启动日志应依次出现：`发单平台已启动` → `[net] TRUST_PROXY ...` → `[mail] SMTP 通道 ...` → `[uploads] 图片目录 ...` → `[http] 监听 ...`。缺 `[net]` 或看到 `[mail] 未配置 SMTP_HOST`，说明 §2 有项没配。
+
+## 4. 备份与恢复
+
+```bash
+node scripts/backup.mjs                 # 归档 9 份 JSON + uploads/ + manifest.json
+node scripts/backup.mjs --dry-run       # 只看清单，不写文件
+node scripts/backup.mjs --keep 30       # 保留 30 份（默认 10）
+```
+
+- 归档里 `uploads/` 是相对路径，`UPLOAD_DIR=data/uploads`（默认）时可直接恢复；自定义过目录的，先解到临时目录再挪。
+- 建议 cron 每日一次并 `--out` 到独立盘；只有 JSON 没有图片的备份是**不完整**的，帖子附图会 404。
+
+恢复（先停服务）：
+
+```bash
+tmux kill-session -t site9022
+tar -xzf backups/data-20261206-220000.tar.gz -C $APP/data   # JSON + uploads 一起回去
+cd $APP && HOST=0.0.0.0 PORT=9022 TRUST_PROXY=1 node server.js
+curl -s http://127.0.0.1:9022/api/health
+```
+
+## 5. 发布前的闸门
+
+```bash
+node scripts/verify.mjs        # 10 个阶段，0 违规才算过
+npx vitest run                 # 47 文件 / 178 项
+```
+
+口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——
+
+- 工作区应保持干净：每个迭代一个提交，闸门只审这一次的改动；
+- 若 `scope` 报「越界文件」列出的是整批历史文件，说明工作区积了未提交的改动，先提交再跑，而不是去放宽任务卡；
+- **不要为了让闸门变绿去改 `scripts/verify.mjs` / `package.json`**：这两个在 `policy.protected_paths` 里，属人工闸门，改它们本身就会被 `scope` 判违规。
+
+## 6. 故障排查
+
+| 症状 | 判据 | 处理 |
+|---|---|---|
+| 用户说收不到验证邮件 | `data/outbox/` 有 `.eml` | 没配 `SMTP_HOST`，按 §2.2 配好并跑 `mail-check` |
+| 邮件接口 503「邮件服务暂不可用」 | 服务端日志有 `SMTP 返回 5xx` | 口令/授权码错、发件域名未验证、端口口径错（465 却按 587 配） |
+| 登录成功但立刻掉线 | 响应 Set-Cookie 带 `Secure`，站点是 http | 去掉 `COOKIE_SECURE`，或让反代转发 `X-Forwarded-Proto` |
+| 所有人都被限流/同 IP | `[net] 收到转发头但 TRUST_PROXY 未开启` | 按 §2.1 开 `TRUST_PROXY` |
+| 接口 503「数据文件异常」 | `/api/health` 同样 503 | `data/*.json` 被改坏，用最近备份恢复；不要手改 JSON 补字段 |
+| 帖子附图 404 | `data/uploads/` 里没有对应文件 | 恢复备份时漏了 `uploads/`，见 §4 |
+| 抢单大厅一直「没有订单」 | `/api/orders` 返回 200 且 `total=0` | 惰性扫单会释放超时单；确认 `ORDER_OPEN_TTL_HOURS` 与系统时间 |
