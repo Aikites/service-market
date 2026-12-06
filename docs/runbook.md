@@ -7,17 +7,22 @@
 
 | 项 | 线上取值 | 说明 |
 |---|---|---|
-| 进程 | `node server.js`，tmux 会话 `site9022` | 断开 SSH 不停；watchdog 定时拉起 |
-| 监听 | `HOST=0.0.0.0 PORT=9022` | 只在前置反代/隧道存在时这样监听 |
-| 入口 | cloudflared 隧道或 Nginx → `127.0.0.1:9022` | 有反代就必须开 `TRUST_PROXY`，见 §2.1 |
-| 数据 | `$APP/data/*.json` + `$APP/data/uploads/` | JSON 原子写；图片独立目录 |
-| 备份 | `backups/data-<时间戳>.tar.gz` | 含 9 份 JSON + uploads + manifest |
+| 进程 | `node server.js`，tmux 会话 `site9022` | 断开 SSH 不停；watchdog 每分钟拉起 |
+| 监听 | `HOST=0.0.0.0 PORT=9022` | 当前**直接对外暴露**，前面没有反代 |
+| 入口 | 公网 IP `:9022` 直连 | 有反代时才需要 `TRUST_PROXY`，见 §2.1 |
+| 账号 | `s24103160129`，应用在 `~/app` | 同机还有别的容器（9029 等），别动 |
+| 数据 | `~/app/data/*.json` + `~/app/data/uploads/` | JSON 原子写；图片独立目录 |
+| 备份 | `~/app/backups/data-<时间戳>.tar.gz` | 含 9 份 JSON + uploads + manifest |
+
+> 拓扑事实（2026-12-06 核实）：`ss -ltnp` 显示 9022 直接监听 `0.0.0.0`，nginx 没有 9022 的 `proxy_pass`，
+> 公网直连 `/api/health` 返回 200。因此线上**不设** `TRUST_PROXY`——设了也不会错，但没有收益，
+> 反而会掩盖「IP 全变成 127.0.0.1」这个真实故障信号。哪天把站点挪到 nginx / cloudflared 后面，再打开。
 
 ## 2. 必须显式配的四个开关
 
-### 2.1 TRUST_PROXY —— 不配等于风控失效
+### 2.1 TRUST_PROXY —— 只在有反代时开
 
-`src/net/client-ip.mjs` 默认**忽略一切转发头**，只信 `socket.remoteAddress`。这在本地开发是对的，一旦前面挂了 cloudflared / Nginx，全站都会被记成 `127.0.0.1`：
+`src/net/client-ip.mjs` 默认**忽略一切转发头**，只信 `socket.remoteAddress`。这在本地开发和当前直连拓扑下都对；一旦前面挂了 cloudflared / Nginx 却没开，全站都会被记成 `127.0.0.1`：
 
 - 注册/登录的按 IP 闸变成全站共用一个额度；
 - §2.3 团伙识别、按 IP 的限流全部失效；
