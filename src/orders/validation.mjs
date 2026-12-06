@@ -3,6 +3,7 @@
 
 import { HttpError } from '../auth/http.mjs';
 import { assertClean } from '../moderation/sensitive.mjs';
+import { imageExists } from '../uploads/service.mjs';
 import { isCategoryId } from './categories.mjs';
 
 export const TITLE_MIN = 4;
@@ -15,6 +16,9 @@ export const PRICE_MIN_CENTS = 1;
 // 单笔上限 100 万元：校园站没有这种单，放开只会被用来刷出"9 亿元"的假单。
 export const PRICE_MAX_CENTS = 100_000_000;
 export const ORDER_ID_PATTERN = /^ord_[A-Za-z0-9_-]{4,60}$/;
+// 附图 3 张（看得清现场就够）+ 服务凭证 4 张（过程图 + 完成图）。
+export const MAX_ORDER_IMAGES = 3;
+export const MAX_ORDER_PROOFS = 4;
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -37,6 +41,28 @@ export function normalizeCategory(value) {
   if (!raw) return null;
   if (!isCategoryId(raw)) throw new HttpError(400, '分类不合法');
   return raw;
+}
+
+// 订单附图 / 服务凭证统一在这里校验：
+//   - 必须是本站 /uploads/ 且文件真实存在（否则可以塞死链或外站图）；
+//   - 自动去重，保留用户选择的顺序；
+//   - 超过上限直接 400，不静默截断（截断会让用户以为传上去了）。
+// 返回 undefined 表示"调用方没传这个字段"，由上层决定保留原值还是置空。
+export function normalizeOrderImages(value, { max = MAX_ORDER_IMAGES, label = '附图' } = {}) {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value)) throw new HttpError(400, `${label}格式不合法`);
+
+  const unique = [];
+  for (const item of value) {
+    if (typeof item !== 'string') throw new HttpError(400, `${label}格式不合法`);
+    const url = item.trim();
+    if (!url) continue;
+    if (!imageExists(url)) throw new HttpError(400, `${label}不存在，请重新上传`);
+    if (!unique.includes(url)) unique.push(url);
+  }
+  if (unique.length > max) throw new HttpError(400, `${label}最多 ${max} 张`);
+  return unique;
 }
 
 export function validateCreateOrder(body) {

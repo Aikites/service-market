@@ -4,6 +4,8 @@
 //   - 不引第三方依赖，图片以 base64 JSON 上传（前端先压缩），避免手写 multipart；
 //   - 类型白名单 jpeg/png/webp/gif，**按文件头判定扩展名**，不信任客户端 mime 与文件名；
 //   - 解码后 ≤ 2MB（UPLOAD_MAX_BYTES），每用户 10 分钟 20 张；
+//   - 落盘前剥离 EXIF/XMP 等元数据（GPS、设备型号不该跟着图片一起公开）；
+//   - 每用户总容量与总张数有配额（quota.mjs），超限 413，不产生文件；
 //   - 文件名 = randomBytes(16).base64url + 文件头决定的扩展名，杜绝路径穿越与覆盖；
 //   - 读取走严格正则，只允许 /uploads/<name> 形态。
 
@@ -13,6 +15,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from '../auth/http.mjs';
 import { createRateLimiter } from '../messages/ratelimit.mjs';
+import { stripImageMetadata } from './metadata.mjs';
+import { assertQuota, recordUpload } from './quota.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_DIR = 'data/uploads';
@@ -84,12 +88,27 @@ export function saveImage({ userId, data } = {}) {
   const ext = extensionOf(buffer);
   if (!ext) throw new HttpError(400, '只支持 JPEG / PNG / WebP / GIF 图片');
 
+  // 先剥元数据再算配额：剥完更小，用户不会为被丢掉的部分付空间。
+  const clean = stripImageMetadata(buffer, ext);
+  const bytes = clean.length;
+  if (!bytes) throw new HttpError(400, '图片编码不合法');
+
+  assertQuota({ userId, incomingBytes: bytes });
+
   const dir = uploadDir();
   mkdirSync(dir, { recursive: true });
   const name = `${randomBytes(16).toString('base64url')}.${ext}`;
-  writeFileSync(join(dir, name), buffer, { mode: 0o600 });
+  writeFileSync(join(dir, name), clean, { mode: 0o600 });
+  // 归属登记失败不回滚：图片已经可用，配额账本下次还能补记。
+  recordUpload({ name, userId, bytes });
 
-  return { url: `/uploads/${name}`, bytes: buffer.length, mime: MIME_BY_EXT[ext] };
+  return {
+    url: `/uploads/${name}`,
+    bytes,
+    mime: MIME_BY_EXT[ext],
+    // 前端可据此提示"已移除照片中的位置/设备信息"，false 时不显示。
+    stripped: clean.length !== buffer.length,
+  };
 }
 
 // 只允许读取符合命名规则的图片；不存在返回 null。

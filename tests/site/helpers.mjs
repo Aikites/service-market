@@ -38,6 +38,8 @@ export async function startServer(extraEnv = {}) {
     NOTIFICATIONS_DATA_FILE: join(dir, 'notifications.json'),
     SOCIAL_DATA_FILE: join(dir, 'social.json'),
     UPLOAD_DIR: join(dir, 'uploads'),
+    // 归属索引必须一起指到临时目录，否则测试会把配额账本写进仓库 data/。
+    UPLOAD_INDEX_FILE: join(dir, 'uploads.json'),
     MAIL_OUTBOX_DIR: join(dir, 'outbox'),
     ADMIN_EMAIL: '',
     ADMIN_PASSWORD: '',

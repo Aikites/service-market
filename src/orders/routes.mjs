@@ -10,6 +10,7 @@
 //   PATCH  /api/orders/:id                  仅发单方、仅 OPEN
 //   DELETE /api/orders/:id                  仅发单方、仅 OPEN/已取消
 //   POST   /api/orders/:id/claim | /start | /complete | /cancel | /release
+//   POST   /api/orders/:id/proofs          接单人上传服务凭证 { images: [url] }
 //   风控拒绝（频控 429 / 限制 403）都会带 retryAfter 与额度信息，前端据此提示。
 //
 // /release 是接单人的出口：CLAIMED 放弃回大厅，IN_PROGRESS 退出转已取消（记违约）。
@@ -21,6 +22,7 @@ import { reviewStateFor } from '../reviews/service.mjs';
 import { isDataError } from '../storage/data-error.mjs';
 import { CATEGORIES } from './categories.mjs';
 import {
+  addOrderProof,
   cancelOrder,
   claimOrder,
   completeOrder,
@@ -53,6 +55,7 @@ const ROUTES = [
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/complete$`), handle: handleComplete },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/cancel$`), handle: handleCancel },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/release$`), handle: handleRelease },
+  { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/proofs$`), handle: handleProof },
 ];
 
 function clampInt(value, fallback, min, max) {
@@ -201,6 +204,14 @@ async function handleRelease(req, res, ctx) {
     reasonCode = body.reasonCode;
   }
   const order = await releaseOrder({ orderId: ctx.match[1], userId: user.id, reason, reasonCode });
+  return sendJson(res, 200, { ok: true, order });
+}
+
+async function handleProof(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  const body = await readJsonBody(req);
+  const order = await addOrderProof({ orderId: ctx.match[1], userId: user.id, images: body.images });
   return sendJson(res, 200, { ok: true, order });
 }
 

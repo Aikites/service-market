@@ -28,7 +28,7 @@ import {
 } from '../risk/service.mjs';
 import { assertTransition, isBreach } from './status.mjs';
 import { mutateStore, newOrderId, readStore } from './store.mjs';
-import { assertOrderId, validateCreateOrder } from './validation.mjs';
+import { assertOrderId, MAX_ORDER_PROOFS, normalizeOrderImages, validateCreateOrder } from './validation.mjs';
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);
@@ -132,6 +132,15 @@ function publicOrder(order, users, { viewerId = null } = {}) {
     title: order.title,
     description: order.description,
     location: order.location,
+    // 发单附图与服务凭证：URL 本身是随机的 /uploads/ 路径，匿名访客也能看图，
+    // 但不额外暴露上传者 id（凭证里的 by 已脱敏成昵称）。
+    images: Array.isArray(order.images) ? order.images : [],
+    proofs: (Array.isArray(order.proofs) ? order.proofs : []).map((proof) => ({
+      url: proof.url,
+      by: anonymous ? null : proof.by || null,
+      byName: displayName(users, proof.by),
+      at: proof.at || null,
+    })),
     priceCents: order.priceCents,
     scheduledAt: order.scheduledAt || null,
     status: order.status,
@@ -441,6 +450,7 @@ export async function getOrder({ orderId, viewerId = null, includeDeleted = fals
 export async function createOrder({ buyerId, body }) {
   if (typeof buyerId !== 'string' || !buyerId) throw new HttpError(401, '未登录');
   const data = validateCreateOrder(body);
+  const images = normalizeOrderImages(body && body.images) || [];
   await sweepExpiredOrders();
   // 没选分类就按标题/描述推断，保证每条订单都能被分类筛选到。
   const category = data.category || inferCategory(data.title, data.description, data.location);
@@ -462,6 +472,8 @@ export async function createOrder({ buyerId, body }) {
       location: data.location,
       priceCents: data.priceCents,
       scheduledAt: data.scheduledAt,
+      images,
+      proofs: [],
       status: 'OPEN',
       createdAt: now,
       claimedAt: null,
@@ -783,7 +795,45 @@ export async function updateOrder({ orderId, userId, body }) {
     if (data.category) order.category = data.category;
     order.priceCents = data.priceCents;
     if (source.scheduledAt !== undefined) order.scheduledAt = data.scheduledAt;
+    // 附图只在"还没被接走"时可改：换图等于改需求，接单人看到的内容必须与接单时一致。
+    const nextImages = normalizeOrderImages(source.images);
+    if (nextImages !== undefined) order.images = nextImages;
     order.updatedAt = nowIso();
+    return order;
+  });
+
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
+}
+
+// 服务凭证：接单人在服务过程中上传现场图，作为"到场并完成"的凭据。
+// 只允许该单的接单人、只在 CLAIMED / IN_PROGRESS 期间上传；取消/违约后不再接受新凭据。
+export async function addOrderProof({ orderId, userId, images } = {}) {
+  const id = assertOrderId(orderId);
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  const incoming = normalizeOrderImages(images, { max: MAX_ORDER_PROOFS, label: '凭证图片' });
+  if (!Array.isArray(incoming) || incoming.length === 0) {
+    throw new HttpError(400, '请至少选择一张凭证图片');
+  }
+  await sweepExpiredOrders();
+
+  const updated = await mutateStore((store) => {
+    const order = findOrder(store, id);
+    if (order.providerId !== userId) throw new HttpError(403, '只有接单人可以上传服务凭证');
+    if (order.status !== 'CLAIMED' && order.status !== 'IN_PROGRESS') {
+      throw new HttpError(409, '当前状态不能上传服务凭证');
+    }
+
+    const existing = Array.isArray(order.proofs) ? order.proofs : [];
+    const seen = new Set(existing.map((proof) => proof.url));
+    const fresh = incoming.filter((url) => !seen.has(url));
+    if (fresh.length === 0) throw new HttpError(409, '这些凭证已经上传过了');
+    if (existing.length + fresh.length > MAX_ORDER_PROOFS) {
+      throw new HttpError(400, `凭证最多 ${MAX_ORDER_PROOFS} 张`);
+    }
+
+    const at = nowIso();
+    order.proofs = existing.concat(fresh.map((url) => ({ url, by: userId, at })));
+    order.updatedAt = at;
     return order;
   });
 

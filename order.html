@@ -66,6 +66,13 @@
       .rev-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); font-size:11.5px; margin-bottom:4px; }
       .rev-stars { color:#fbbf24; letter-spacing:1px; font-size:13px; }
       .rev-body { white-space:pre-wrap; word-break:break-word; }
+      .gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(118px,1fr)); gap:8px; margin-top:12px; }
+      .gallery a { display:block; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#0a1222; }
+      .gallery img { display:block; width:100%; height:118px; object-fit:cover; }
+      .gallery figcaption { padding:4px 7px; font-size:11px; color:var(--muted); }
+      .proof-box { margin-top:16px; padding:14px; border:1px dashed rgba(56,189,248,.35); border-radius:12px; background:rgba(56,189,248,.05); }
+      .proof-box h3 { margin:0 0 4px; font-size:14px; }
+      .proof-box input[type="file"] { margin-top:8px; padding:7px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; font-size:12.5px; width:100%; }
     </style>
   </head>
   <body>
@@ -278,8 +285,46 @@
             + "</div>";
         }
 
-        function editForm() {
-          return '<form class="edit" id="edit-form">'
+        // 发单附图：点开看原图（新标签），不在详情页做灯箱，少一个交互层。
+        function gallerySection() {
+          const images = Array.isArray(order.images) ? order.images : [];
+          if (!images.length) return "";
+          return '<div class="gallery">' + images.map((url, index) =>
+            '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">'
+            + '<img src="' + escapeHtml(url) + '" alt="现场图 ' + (index + 1) + '" loading="lazy" /></a>'
+          ).join("") + "</div>";
+        }
+
+        // 服务凭证：接单人在 CLAIMED / IN_PROGRESS 期间上传，双方和访客都能看。
+        function proofSection() {
+          const proofs = Array.isArray(order.proofs) ? order.proofs : [];
+          const provider = currentUser && order.providerId === currentUser.id;
+          const canUpload = Boolean(provider) && (order.status === "CLAIMED" || order.status === "IN_PROGRESS");
+          if (!proofs.length && !canUpload) return "";
+
+          let html = '<div class="proof-box"><h3>服务凭证</h3>'
+            + '<p class="muted" style="margin:0;font-size:11.5px">接单人上传的现场图，用来证明到场与完成情况；上传后不能删除。</p>';
+
+          if (proofs.length) {
+            html += '<div class="gallery">' + proofs.map((proof, index) =>
+              '<figure style="margin:0"><a href="' + escapeHtml(proof.url) + '" target="_blank" rel="noopener">'
+              + '<img src="' + escapeHtml(proof.url) + '" alt="凭证 ' + (index + 1) + '" loading="lazy" /></a>'
+              + '<figcaption>' + escapeHtml(proof.byName || "接单人") + " · " + escapeHtml(dateText(proof.at)) + "</figcaption></figure>"
+            ).join("") + "</div>";
+          } else {
+            html += '<p class="muted" style="margin:6px 0 0;font-size:12px">还没有上传凭证。</p>';
+          }
+
+          if (canUpload) {
+            const left = 4 - proofs.length;
+            html += '<label class="muted" style="display:block;margin-top:10px;font-size:12px">'
+              + "上传凭证图（还可传 " + left + " 张，选完自动上传）"
+              + '<input id="proof-input" type="file" accept="image/*" multiple /></label>';
+          }
+          return html + "</div>";
+        }
+
+        function editForm() {          return '<form class="edit" id="edit-form">'
             + '<label>标题<input name="title" maxlength="80" value="' + escapeHtml(order.title) + '" required /></label>'
             + '<label>描述<textarea name="description" maxlength="1000" required>' + escapeHtml(order.description) + '</textarea></label>'
             + '<div class="row">'
@@ -337,6 +382,7 @@
             + (order.updatedAt ? '<span class="tag">更新于 ' + escapeHtml(dateText(order.updatedAt)) + "</span>" : "")
             + "</div>"
             + traceBlock()
+            + gallerySection()
             + (mine
               ? (canEdit
                 ? '<p class="owner-tip">这是你发布的订单：只有你能编辑或删除它，其他人只能查看和接单。</p>'
@@ -344,6 +390,7 @@
               : "")
             + '<div class="actions">' + actions.join("") + "</div>"
             + (editing && canEdit ? editForm() : "")
+            + proofSection()
             + reviewSection();
 
           for (const button of $("panel").querySelectorAll("[data-action]")) {
@@ -356,6 +403,81 @@
           }
           const reviewForm = $("review-form");
           if (reviewForm) reviewForm.addEventListener("submit", saveReview);
+          const proofInput = $("proof-input");
+          if (proofInput) {
+            proofInput.addEventListener("change", (event) => {
+              uploadProofs(event.target.files);
+              event.target.value = "";
+            });
+          }
+        }
+
+        function compressImage(file) {
+          return new Promise((resolve, reject) => {
+            const image = new Image();
+            const objectUrl = URL.createObjectURL(file);
+            image.onload = () => {
+              URL.revokeObjectURL(objectUrl);
+              const max = 1600;
+              const scale = Math.min(1, max / Math.max(image.width, image.height));
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.max(1, Math.round(image.width * scale));
+              canvas.height = Math.max(1, Math.round(image.height * scale));
+              canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+              resolve(canvas.toDataURL("image/jpeg", 0.85));
+            };
+            image.onerror = () => {
+              URL.revokeObjectURL(objectUrl);
+              reject(new Error("图片读取失败"));
+            };
+            image.src = objectUrl;
+          });
+        }
+
+        // 选完即传：先逐张上传拿到 /uploads/ 地址，再一次性登记到订单。
+        async function uploadProofs(files) {
+          const slots = 4 - ((order.proofs || []).length);
+          const picked = Array.from(files || []).slice(0, Math.max(0, slots));
+          if (!picked.length) return;
+
+          setMessage("上传凭证中…");
+          const urls = [];
+          for (const file of picked) {
+            try {
+              const dataUrl = await compressImage(file);
+              const { response, payload } = await api("/api/uploads/image", {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ data: dataUrl.split(",")[1] }),
+              });
+              if (response.status === 401) {
+                window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+                return;
+              }
+              if (!response.ok || !payload.ok) throw new Error(payload.error || "上传失败");
+              urls.push(payload.url);
+            } catch (error) {
+              setMessage(error.message || "上传失败", "error");
+            }
+          }
+          if (!urls.length) return;
+
+          try {
+            const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/proofs", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ images: urls }),
+            });
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "凭证登记失败", "error");
+              return;
+            }
+            order = payload.order;
+            setMessage("凭证已上传", "ok");
+            render();
+          } catch {
+            setMessage("网络错误", "error");
+          }
         }
 
         async function saveReview(event) {
