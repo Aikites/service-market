@@ -688,7 +688,9 @@ function startupDiagnostics(actualPort) {
   if (proxies) {
     console.log(`[net] TRUST_PROXY 已开启，可信代理：${[...proxies].join(', ')}`);
   } else if (HOST === '0.0.0.0' || HOST === '::') {
-    console.warn('[net] 监听 0.0.0.0 但 TRUST_PROXY 未开启：若前面有 cloudflared/Nginx，客户端 IP 会全部记成代理地址');
+    console.warn(
+      '[net] 监听 0.0.0.0 且 TRUST_PROXY 未开启：前面若有 cloudflared/Nginx，客户端 IP 会全部记成代理地址；直接对外暴露可忽略此行'
+    );
   }
 
   const smtpHost = String(process.env.SMTP_HOST || '').trim();
