@@ -94,5 +94,6 @@
 - `tests/site/forum-pin.test.mjs`：后台置顶入口、类型校验与列表排序。
 - `tests/site/uploads-metadata.test.mjs`：EXIF/PNG 文本块剥离、配额上限。
 - `tests/site/profile-privacy.test.mjs`：公开资料不下发 `role`。
+- `scripts/site-check.mjs`：全站巡检（临时目录 + 随机端口，18 项端到端断言，不碰仓库 data/）。
 
 测试统一用临时 `AUTH_DATA_FILE` + `FORUM_DATA_FILE`，不写仓库 `data/`。

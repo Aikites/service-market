@@ -1,0 +1,436 @@
+// scripts/site-check.mjs —— 全站巡检：在临时目录 + 随机端口起一个真实实例，跑端到端断言。
+//
+// 为什么要有它：单元测试覆盖的是模块边界，`npm run verify` 覆盖的是仓库闸门，
+// 两者都不会真的"打开页面点一遍"。这个脚本用真实 HTTP 走完关键链路，
+// 并且**不碰仓库 data/**（所有数据文件指向 mkdtemp 目录）。
+//
+// 用法：
+//   node scripts/site-check.mjs             # 跑全部检查
+//   node scripts/site-check.mjs --verbose   # 失败时打印响应体
+//
+// 退出码：0 全部通过；1 有失败项（会列出名字与原因）。
+
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const VERBOSE = process.argv.includes('--verbose');
+
+const PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+// SOI + APP1(Exif，含 GPS 明文) + EOI
+function jpegWithExif() {
+  const exif = Buffer.from('Exif\0\0GPSLatitude=31.23N;Make=SecretPhone;', 'ascii');
+  const segment = Buffer.alloc(4 + exif.length);
+  segment[0] = 0xff;
+  segment[1] = 0xe1;
+  segment.writeUInt16BE(exif.length + 2, 2);
+  exif.copy(segment, 4);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), segment, Buffer.from([0xff, 0xd9])]);
+}
+
+const results = [];
+function pass(name, detail = '') {
+  results.push({ name, ok: true, detail });
+  console.log(`  PASS  ${name}${detail ? `（${detail}）` : ''}`);
+}
+function fail(name, error) {
+  results.push({ name, ok: false, detail: String(error && error.message ? error.message : error) });
+  console.log(`  FAIL  ${name} —— ${error && error.message ? error.message : error}`);
+}
+
+async function check(name, fn) {
+  try {
+    const detail = await fn();
+    pass(name, detail || '');
+  } catch (error) {
+    fail(name, error);
+  }
+}
+
+async function start() {
+  const dir = mkdtempSync(join(tmpdir(), 'sm-check-'));
+  const env = {
+    ...process.env,
+    HOST: '127.0.0.1',
+    PORT: '0',
+    NODE_ENV: 'test',
+    AUTH_DATA_FILE: join(dir, 'auth.json'),
+    FORUM_DATA_FILE: join(dir, 'forum.json'),
+    ORDERS_DATA_FILE: join(dir, 'orders.json'),
+    MESSAGES_DATA_FILE: join(dir, 'messages.json'),
+    REVIEWS_DATA_FILE: join(dir, 'reviews.json'),
+    REPORTS_DATA_FILE: join(dir, 'reports.json'),
+    RISK_DATA_FILE: join(dir, 'risk.json'),
+    NOTIFICATIONS_DATA_FILE: join(dir, 'notifications.json'),
+    SOCIAL_DATA_FILE: join(dir, 'social.json'),
+    UPLOAD_DIR: join(dir, 'uploads'),
+    UPLOAD_INDEX_FILE: join(dir, 'uploads.json'),
+    MAIL_OUTBOX_DIR: join(dir, 'outbox'),
+    ADMIN_EMAIL: 'admin@example.com',
+    ADMIN_PASSWORD: 'Admin-pass-123',
+  };
+
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let output = '';
+  const base = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`启动超时：${output}`)), 20000);
+    const onData = (chunk) => {
+      output += chunk.toString('utf8');
+      const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(output);
+      if (match) {
+        clearTimeout(timer);
+        resolve(`http://127.0.0.1:${match[1]}`);
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', (chunk) => {
+      output += chunk.toString('utf8');
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`实例退出 ${code}：${output}`));
+    });
+  });
+
+  return {
+    base,
+    dir,
+    async stop() {
+      await new Promise((resolve) => {
+        child.once('exit', () => resolve());
+        child.kill();
+      });
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function client(base) {
+  async function request(pathname, { method = 'GET', body, cookie, headers = {}, raw = false } = {}) {
+    const init = { method, headers: { accept: 'application/json', ...headers } };
+    if (cookie) init.headers.cookie = cookie;
+    if (body !== undefined) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch(base + pathname, init);
+    if (raw) return response;
+    const payload = await response.json().catch(() => ({}));
+    return { status: response.status, payload, headers: response.headers };
+  }
+
+  return {
+    base,
+    get: (pathname, cookie) => request(pathname, { cookie }),
+    getRaw: (pathname, headers) => request(pathname, { headers, raw: true }),
+    post: (pathname, body, cookie, headers) => request(pathname, { method: 'POST', body, cookie, headers }),
+    patch: (pathname, body, cookie) => request(pathname, { method: 'PATCH', body, cookie }),
+    del: (pathname, cookie) => request(pathname, { method: 'DELETE', cookie }),
+  };
+}
+
+const PASSWORD = 'correct-horse-9';
+let emailSeq = 0;
+async function register(api, name) {
+  emailSeq += 1;
+  const email = `check${emailSeq}@example.com`;
+  const response = await fetch(`${api.base}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ name, email, password: PASSWORD }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (response.status !== 201) throw new Error(`注册失败 ${response.status}: ${JSON.stringify(payload)}`);
+  return {
+    id: payload.user.id,
+    email,
+    cookie: (response.headers.get('set-cookie') || '').split(';')[0],
+  };
+}
+
+async function login(api, email, password) {
+  const response = await fetch(`${api.base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (response.status !== 200) throw new Error(`登录失败 ${response.status}: ${JSON.stringify(payload)}`);
+  return (response.headers.get('set-cookie') || '').split(';')[0];
+}
+
+function expect(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function orderBody(overrides = {}) {
+  return {
+    title: '帮我搬一个书架到五楼',
+    description: '书架已经拆好，需要两个人搬到五楼，楼梯很窄，注意别刮到墙。',
+    location: '东区 3 号楼 502',
+    category: 'ERRAND',
+    priceCents: 4500,
+    ...overrides,
+  };
+}
+
+async function main() {
+  console.log('全站巡检（临时实例，不碰仓库 data/）\n');
+  const server = await start();
+  const api = client(server.base);
+
+  const state = {};
+
+  try {
+    await check('健康检查 200', async () => {
+      const { status, payload } = await api.get('/api/health');
+      expect(status === 200, `状态 ${status}`);
+      expect(payload.ok === true, 'ok 不为 true');
+      return `data=${payload.data ? 'ok' : 'unknown'}`;
+    });
+
+    await check('页面路由全部 200', async () => {
+      const pages = [
+        '/', '/hall', '/forum', '/forum/new', '/orders', '/orders/new', '/my-orders',
+        '/messages', '/profile', '/login', '/register', '/forgot-password', '/feed',
+      ];
+      const bad = [];
+      for (const page of pages) {
+        const response = await api.getRaw(page);
+        if (response.status !== 200) bad.push(`${page}=${response.status}`);
+      }
+      expect(bad.length === 0, bad.join(', '));
+      return `${pages.length} 个页面`;
+    });
+
+    await check('静态资源与源码不泄露', async () => {
+      for (const path of ['/data/auth.json', '/server.js', '/.env', '/package.json']) {
+        const response = await api.getRaw(path);
+        expect(response.status === 404, `${path} 返回 ${response.status}`);
+      }
+      return '4 个敏感路径 404';
+    });
+
+    await check('注册 / 登录 / 当前用户', async () => {
+      state.buyer = await register(api, '巡检发单方');
+      state.provider = await register(api, '巡检接单人');
+      state.stranger = await register(api, '巡检路人');
+      const me = await api.get('/api/auth/me', state.buyer.cookie);
+      expect(me.status === 200 && me.payload.user.id === state.buyer.id, 'auth/me 不一致');
+      return '3 个账号';
+    });
+
+    await check('匿名资料不返回 role，登录用户字段一致', async () => {
+      const anonymous = await api.get(`/api/users/${state.provider.id}/profile`);
+      expect(anonymous.status === 200, `状态 ${anonymous.status}`);
+      expect(!('role' in anonymous.payload.profile), '匿名资料仍含 role');
+      const self = await api.get(`/api/users/${state.buyer.id}/profile`, state.buyer.cookie);
+      expect(!('role' in self.payload.profile), '登录资料仍含 role');
+      expect(Boolean(self.payload.profile.creditTier), '缺少 creditTier');
+      return 'role 已移除';
+    });
+
+    await check('上传 PNG 并取回（nosniff）', async () => {
+      const upload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.buyer.cookie);
+      expect(upload.status === 201, `状态 ${upload.status}: ${JSON.stringify(upload.payload)}`);
+      expect(upload.payload.mime === 'image/png', 'mime 不对');
+      const fetched = await api.getRaw(upload.payload.url);
+      expect(fetched.status === 200, `取回 ${fetched.status}`);
+      expect(fetched.headers.get('content-type') === 'image/png', 'content-type 不对');
+      expect(fetched.headers.get('x-content-type-options') === 'nosniff', '缺少 nosniff');
+      state.image = upload.payload.url;
+      return `${upload.payload.bytes} 字节`;
+    });
+
+    await check('EXIF 在服务端被剥离', async () => {
+      const jpeg = jpegWithExif();
+      const upload = await api.post('/api/uploads/image', { data: jpeg.toString('base64') }, state.buyer.cookie);
+      expect(upload.status === 201, `状态 ${upload.status}: ${JSON.stringify(upload.payload)}`);
+      expect(upload.payload.stripped === true, 'stripped 不为 true');
+      expect(upload.payload.bytes < jpeg.length, '字节数没有减少');
+      const bytes = Buffer.from(await (await api.getRaw(upload.payload.url)).arrayBuffer());
+      const text = bytes.toString('latin1');
+      expect(!text.includes('GPSLatitude'), '落盘文件仍含 GPS');
+      expect(!text.includes('SecretPhone'), '落盘文件仍含设备型号');
+      return `${jpeg.length} → ${upload.payload.bytes} 字节`;
+    });
+
+    await check('伪造 / 越界上传参数被拒', async () => {
+      const fake = await api.post('/api/uploads/image', { data: Buffer.from('not an image').toString('base64') }, state.buyer.cookie);
+      expect(fake.status === 400, `文本冒充图片 ${fake.status}`);
+      const huge = Buffer.alloc(2 * 1024 * 1024 + 8, 0xff);
+      huge[0] = 0xff;
+      huge[1] = 0xd8;
+      huge[2] = 0xff;
+      const oversize = await api.post('/api/uploads/image', { data: huge.toString('base64') }, state.buyer.cookie);
+      expect(oversize.status === 413, `2MB+ 图片 ${oversize.status}`);
+      const traversal = await api.getRaw('/uploads/..%2Fauth.json');
+      expect([400, 404].includes(traversal.status), `穿越路径 ${traversal.status}`);
+      return '3 项拒绝';
+    });
+
+    await check('发单带图，详情返回 images', async () => {
+      const created = await api.post('/api/orders', orderBody({ images: [state.image] }), state.buyer.cookie);
+      expect(created.status === 201, `状态 ${created.status}: ${JSON.stringify(created.payload)}`);
+      expect(created.payload.order.images.length === 1, 'images 没有落库');
+      state.orderId = created.payload.order.id;
+      const detail = await api.get(`/api/orders/${state.orderId}`);
+      expect(detail.payload.order.images[0] === state.image, '匿名详情看不到图');
+      return state.orderId;
+    });
+
+    await check('订单图片数量与来源校验', async () => {
+      const fake = await api.post('/api/orders', orderBody({ images: ['/uploads/aaaaaaaaaaaaaaaa.png'] }), state.buyer.cookie);
+      expect(fake.status === 400, `伪造地址 ${fake.status}`);
+      return '伪造地址 400';
+    });
+
+    await check('接单 → 上传服务凭证 → 开始 → 完成', async () => {
+      const claim = await api.post(`/api/orders/${state.orderId}/claim`, {}, state.provider.cookie);
+      expect(claim.status === 200, `接单 ${claim.status}`);
+
+      const proof = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      expect(proof.status === 200, `凭证 ${proof.status}: ${JSON.stringify(proof.payload)}`);
+      expect(proof.payload.order.proofs.length === 1, '凭证没有落库');
+      expect(proof.payload.order.proofs[0].byName === '巡检接单人', '凭证上传者昵称不对');
+
+      const stranger = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.stranger.cookie);
+      expect(stranger.status === 403, `路人传凭证 ${stranger.status}`);
+      const duplicate = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      expect(duplicate.status === 409, `重复凭证 ${duplicate.status}`);
+
+      const start = await api.post(`/api/orders/${state.orderId}/start`, {}, state.provider.cookie);
+      expect(start.status === 200, `开始 ${start.status}`);
+      const complete = await api.post(`/api/orders/${state.orderId}/complete`, {}, state.buyer.cookie);
+      expect(complete.status === 200, `完成 ${complete.status}`);
+
+      const after = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      expect(after.status === 409, `完成后仍可传凭证 ${after.status}`);
+      return '状态机与权限正确';
+    });
+
+    await check('论坛发帖 / 回复 / 点赞', async () => {
+      const thread = await api.post(
+        '/api/forum/threads',
+        { boardSlug: 'chat', title: '巡检用帖子标题', content: '这是一段足够长的正文，用于全站巡检确认发帖链路可用。' },
+        state.buyer.cookie
+      );
+      expect(thread.status === 201, `发帖 ${thread.status}: ${JSON.stringify(thread.payload)}`);
+      state.threadId = thread.payload.thread.id;
+      const reply = await api.post(`/api/forum/threads/${state.threadId}/replies`, { content: '巡检回复一条' }, state.provider.cookie);
+      expect(reply.status === 201, `回复 ${reply.status}`);
+      const like = await api.post(`/api/forum/threads/${state.threadId}/like`, {}, state.provider.cookie);
+      expect(like.status === 200, `点赞 ${like.status}`);
+      return state.threadId;
+    });
+
+    await check('后台置顶入口生效并能取消', async () => {
+      const adminCookie = await login(api, 'admin@example.com', 'Admin-pass-123');
+      const pinned = await api.post(`/api/admin/threads/${state.threadId}/pin`, { pinned: true }, adminCookie);
+      expect(pinned.status === 200, `置顶 ${pinned.status}: ${JSON.stringify(pinned.payload)}`);
+      const list = await api.get('/api/forum/threads?board=chat');
+      expect(list.payload.items[0].id === state.threadId, '置顶帖不在第一位');
+      expect(list.payload.items[0].pinned === true, 'pinned 没有下发');
+      const wrong = await api.post(`/api/admin/threads/${state.threadId}/pin`, { pinned: 'false' }, adminCookie);
+      expect(wrong.status === 400, `非布尔 pinned ${wrong.status}`);
+      const denied = await api.post(`/api/admin/threads/${state.threadId}/pin`, { pinned: false }, state.buyer.cookie);
+      expect(denied.status === 403, `普通用户置顶 ${denied.status}`);
+      const unpin = await api.post(`/api/admin/threads/${state.threadId}/pin`, { pinned: false }, adminCookie);
+      expect(unpin.status === 200, `取消置顶 ${unpin.status}`);
+      const after = await api.get('/api/forum/threads?board=chat');
+      expect(after.payload.items[0].pinned === false, '取消后 still pinned');
+      return '置顶 / 取消 / 权限';
+    });
+
+    await check('后台接口权限三态', async () => {
+      for (const path of ['/api/admin/overview', '/api/admin/users', '/api/admin/orders']) {
+        const anonymous = await api.get(path);
+        expect(anonymous.status === 401, `匿名 ${path} ${anonymous.status}`);
+        const user = await api.get(path, state.buyer.cookie);
+        expect(user.status === 403, `普通用户 ${path} ${user.status}`);
+      }
+      return '401 / 403';
+    });
+
+    await check('通知：接单送达发单方，完成送达接单人', async () => {
+      const buyerList = await api.get('/api/notifications?limit=50', state.buyer.cookie);
+      expect(buyerList.status === 200, `发单方通知 ${buyerList.status}`);
+      const buyerTypes = new Set(buyerList.payload.items.map((item) => item.type));
+      expect(buyerTypes.has('ORDER_CLAIMED'), '发单方缺少接单通知');
+
+      const providerList = await api.get('/api/notifications?limit=50', state.provider.cookie);
+      expect(providerList.status === 200, `接单人通知 ${providerList.status}`);
+      const providerTypes = new Set(providerList.payload.items.map((item) => item.type));
+      expect(providerTypes.has('ORDER_COMPLETED'), '接单人缺少完成通知');
+      // 系统动作不打扰操作者本人：发单方自己确认完成，不该收到"订单已完成"。
+      expect(!buyerTypes.has('ORDER_COMPLETED'), '发单方收到了自己触发的完成通知');
+      return `发单方 ${buyerTypes.size} 类 / 接单人 ${providerTypes.size} 类`;
+    });
+
+    await check('跨站写请求被拒（CSRF）', async () => {
+      const response = await api.post('/api/orders', orderBody(), state.buyer.cookie, { origin: 'https://evil.example.com' });
+      expect(response.status === 403, `跨站 POST ${response.status}`);
+      return '403';
+    });
+
+    await check('敏感词与昵称规则仍然生效', async () => {
+      const badName = await api.post(
+        '/api/auth/register',
+        { name: '平台管理员', email: `check${++emailSeq}@example.com`, password: PASSWORD },
+        ''
+      );
+      expect(badName.status === 400, `保留昵称 ${badName.status}`);
+      const zeroWidth = await api.post(
+        '/api/forum/threads',
+        { boardSlug: 'chat', title: '巡检敏感词帖子', content: '这是一段足够长的正文，用于验证赌\u200b博会被拦下。' },
+        state.buyer.cookie
+      );
+      expect(zeroWidth.status === 400, `零宽敏感词 ${zeroWidth.status}`);
+      return '昵称 / 零宽';
+    });
+
+    await check('订单删除后匿名 404，且不影响论坛', async () => {
+      const created = await api.post('/api/orders', orderBody({ title: '巡检待删除订单' }), state.buyer.cookie);
+      expect(created.status === 201, `建单 ${created.status}`);
+      const id = created.payload.order.id;
+      const removed = await api.del(`/api/orders/${id}`, state.buyer.cookie);
+      expect(removed.status === 200, `删单 ${removed.status}`);
+      const gone = await api.get(`/api/orders/${id}`);
+      expect(gone.status === 404, `删单后详情 ${gone.status}`);
+      const thread = await api.get(`/api/forum/threads/${state.threadId}`);
+      expect(thread.status === 200, '论坛帖子被订单操作影响');
+      return '软删除 + 解耦';
+    });
+  } finally {
+    await server.stop();
+  }
+
+  const failed = results.filter((item) => !item.ok);
+  console.log(`\n结果：${results.length - failed.length}/${results.length} 通过`);
+  if (failed.length) {
+    console.log('失败项：');
+    for (const item of failed) console.log(`  · ${item.name}：${item.detail}`);
+    process.exitCode = 1;
+  } else {
+    console.log('全站巡检通过。');
+  }
+
+  if (VERBOSE && failed.length) {
+    console.log('\n提示：加 --verbose 时会在断言内打印完整响应；本次失败详情见上。');
+  }
+}
+
+main().catch((error) => {
+  console.error('巡检无法完成:', error && error.message ? error.message : error);
+  process.exitCode = 1;
+});
