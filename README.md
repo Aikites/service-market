@@ -19,6 +19,15 @@ PowerShell：
 $env:HOST="127.0.0.1"; $env:PORT="3000"; node server.js
 ```
 
+空库想直接看到内容，先灌演示数据（幂等，可重复执行）：
+
+```bash
+npm run seed -- --yes          # 2 个账号 + 5 笔订单 + 帖子/私信/评价
+npm run seed -- --yes --data-dir ./demo-data   # 写到指定目录，不动 data/
+```
+
+演示账号：`demo@example.com` / `Demo#2026a`（买家）、`runner@example.com` / `Demo#2026b`（服务商）。
+
 ## 页面
 
 | 路径 | 说明 |
@@ -34,7 +43,7 @@ $env:HOST="127.0.0.1"; $env:PORT="3000"; node server.js
 | `/admin.html` | 管理员后台，仅 ADMIN |
 | `/login`、`/register` | 登录注册 |
 
-旧竞标评审接口仍保留：`/api/bids`、`/api/bid-result`、`/api/budget`，页面不再作为主入口。
+旧竞标评审接口仍保留：`/api/bids`、`/api/bid-result`、`/api/budget`，页面不再作为主入口；因含预算策略与评标结果，现已仅管理员可读（匿名 401、普通用户 403）。
 
 ## 环境变量
 
@@ -55,14 +64,14 @@ $env:HOST="127.0.0.1"; $env:PORT="3000"; node server.js
 ## 功能
 
 - 认证：注册/登录/登出、scrypt 密码哈希、服务端会话、USER/ADMIN
-- 论坛：板块、帖子、回复、点赞、作者软删除、订单讨论帖
+- 论坛：板块、帖子、回复、点赞、作者软删除（与发单/抢单完全独立，互不写入）
 - 发单广场：分类、关键词搜索、排序、预算、地点、期望时间
 - 抢单：一口价、先到先得、并发只有一个成功；`OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
-- 我的发单：编辑、取消、删除、讨论帖
+- 我的发单：编辑、取消、删除
 - 评价与信用：完成订单后双方各评一次，评分 1–5，信用分/等级
 - 私信：会话、未读数、用户搜索、发消息
 - 管理员：总览、用户角色、帖子软删除、全部订单
-- 金额：整数分，单任务上限 8 元
+- 金额：整数分，单笔不设上限（旧的单笔 8 元策略只保留在 legacy 竞标接口里）
 
 ## 数据文件
 
@@ -76,6 +85,22 @@ v0 使用 JSON 文件，单实例：
 
 `data/` 已 gitignore。生产环境应换 SQLite/Postgres。
 
+## 备份与恢复
+
+```bash
+npm run backup                      # → backups/data-YYYYMMDD-HHMMSS.tar.gz，默认保留最近 10 份
+npm run backup -- --out D:\bk --keep 30
+npm run backup -- --dry-run         # 只列出将打包的文件
+```
+
+归档内含五份 JSON 与 `manifest.json`（生成时间、大小、sha256）。恢复步骤：
+
+1. 停掉 `node server.js`（单实例写文件，运行中恢复会被覆盖）；
+2. `tar -xzf backups/data-20261204-234439.tar.gz -C data`；
+3. 重新启动，`/api/health` 返回 200 后抽查首页与后台。
+
+备份目录同样 gitignore；不要把 `backups/` 提交到仓库。
+
 ## 测试
 
 ```bash
@@ -85,7 +110,7 @@ node scripts/verify.mjs --task T-003
 node scripts/verify.mjs --task T-004
 ```
 
-当前：81 个 Vitest 用例；认证、论坛、订单、搜索、评价、私信、管理员均有测试。
+当前：96 个 Vitest 用例（21 个文件）；认证、论坛、订单、搜索、评价、私信、管理员、同源校验、健康检查、种子/备份脚本均有测试。
 
 ## 已知限制
 
@@ -93,7 +118,8 @@ node scripts/verify.mjs --task T-004
 - 没有真实支付、退款、地图/定位、推送通知
 - 没有文件上传、全文搜索、举报/封禁后台
 - 没有浏览器 E2E；当前以 Vitest + 真实 HTTP 服务测试为主
-- `chain/loop.mjs` 等控制层仍是占位文件，手动运行/验收
+- `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束，不做任何事
+- 私信限流是单进程内存计数，重启后清零（与文件存储的单实例边界一致）
 
 ## 目录
 
@@ -106,8 +132,8 @@ src/reviews/   评价与信用
 src/admin/     管理员接口
 src/bid/       旧竞标评分（legacy）
 tests/         Vitest
-chain/         策略、schema、验收入口
-scripts/       verify / review-bids
+chain/         策略、schema、验收入口（无自动任务链）
+scripts/       verify / review-bids / seed / backup
 reports/       各任务 attempt 报告
 tasks/         任务卡
 ```

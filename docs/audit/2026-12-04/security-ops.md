@@ -15,19 +15,13 @@
 
 ## 仍需处理
 
-### 1. 错误信息
+### 1. 错误信息（已处理）
 
-legacy `server.js` catch 仍可能返回 `error.message`。建议统一：
-
-```js
-sendJson(res, 500, { ok: false, error: '服务暂时不可用' });
-```
-
-只把细节写日志。
+`server.js` 两处兜底 catch 已改为固定文案 `服务暂时不可用`，堆栈只写服务端日志；legacy 竞标接口数据缺失时返回固定 503，不再透出 `chain/`、`tasks/` 路径。
 
 ### 2. CSRF
 
-当前依赖 SameSite=Lax + Origin 检查，没有 CSRF token。v0 可接受；如果要公开上线，建议补 token 或严格 SameSite=Strict 评估。
+当前依赖 SameSite=Lax + Origin 检查 + Fetch Metadata（缺 `Origin` 且 `Sec-Fetch-Site: cross-site` 直接 403），没有 CSRF token。v0 可接受；如果要公开上线，建议补 token 或严格 SameSite=Strict 评估。
 
 ### 3. 管理员审计
 
@@ -37,20 +31,18 @@ sendJson(res, 500, { ok: false, error: '服务暂时不可用' });
 { "actorId", "action", "targetType", "targetId", "createdAt" }
 ```
 
-### 4. 私信防刷
+### 4. 私信防刷（已处理）
 
-`POST /api/messages/with/:peerId` 没有频率限制。建议按 userId + peerId 做每分钟上限，至少挡住脚本刷屏。
+`sendMessage` 前过 `src/messages/ratelimit.mjs`：按用户 5 秒 5 条 / 60 秒 30 条，超限 429 + `Retry-After`；参数非法的请求不占配额。
 
-### 5. 备份
-
-`data/*.json` 没有备份。建议：
+### 5. 备份（已处理）
 
 ```bash
-node scripts/backup.mjs
-# 生成 backups/2026-12-04T...zip
+npm run backup                  # → backups/data-YYYYMMDD-HHMMSS.tar.gz（含 manifest + sha256）
+npm run backup -- --keep 30 --out D:\bk
 ```
 
-并写恢复步骤。
+恢复：停服务后 `tar -xzf backups/data-xxx.tar.gz -C data`，README「备份与恢复」有完整步骤。`backups/` 已 gitignore。
 
 ### 6. 部署
 

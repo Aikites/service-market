@@ -17,7 +17,7 @@
 - **问题**：换机器、清空 data、CI 演示都要手动注册和造数据；管理员依赖 `ADMIN_EMAIL`/`ADMIN_PASSWORD`
 - **影响**：毕业答辩/演示不可复现；新同学拉仓库后看不到内容
 - **建议**：新增 `scripts/seed.mjs`，生成演示用户（买家/服务商）、3 个板块、1 个订单、1 条讨论帖、1 条评价，可重复执行
-- **状态**：未解决
+- **状态**：已解决（`scripts/seed.mjs`，`npm run seed -- --yes`；实际生成 2 账号 + 5 订单 + 帖子/回复/私信/双向评价，按 email 与标题幂等）
 
 ## P1 · 测试、环境、自动化
 
@@ -26,7 +26,7 @@
 - **证据**：`README.md` 列了 `MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`，但 `.env.example` 只有 AUTH/FORUM/ORDERS
 - **影响**：自定义数据目录时容易漏配；默认值仍可用，所以不是阻断
 - **建议**：补两行示例
-- **状态**：未解决
+- **状态**：已解决（`.env.example` 已补 `MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`）
 
 ### AUD-004 新功能测试有缺口
 
@@ -55,7 +55,7 @@
 - **证据**：`chain/loop.mjs`、`run.mjs`、`state.mjs`、`git.mjs`、`providers.mjs`、`report.mjs` 都是 0 字节；`chain/state.json` 0 字节
 - **影响**：不能自动跑任务链，只能手工执行 Cline/verify；任务状态不可追踪
 - **建议**：要么补齐控制层，要么在 README 明确「本仓库不提供自动链」
-- **状态**：未解决
+- **状态**：已解决（删除 6 个 0 字节模块；`chain/loop.mjs` 改为说明 + 退出码 1；README「已知限制」写明不提供自动任务链；`chain/{plan,build,i18n,review,state,approve,reject,resume,cost}` 脚本一并移除）
 
 ### AUD-007 T-001 legacy 仍保留
 
@@ -72,7 +72,7 @@
 - **证据**：`server.js` 的 legacy catch 仍返回 `error.message`；部分路由已有通用错误，但不统一
 - **影响**：文件路径/内部异常可能暴露给客户端
 - **建议**：统一 `{ ok:false, error:'服务暂时不可用' }`，内部 `console.error`
-- **状态**：部分存在
+- **状态**：已解决（`server.js` 两处兜底 catch 改为通用文案并记录堆栈；legacy 竞标接口数据缺失时固定返回 503，不再透出路径）
 
 ### AUD-009 管理员操作没有 AuditLog
 
@@ -86,14 +86,14 @@
 - **证据**：`POST /api/messages/with/:peerId` 无频率限制
 - **影响**：可被脚本刷屏；单实例内存限流即可先顶
 - **建议**：按 userId + peerId 加每分钟上限；记录失败/空消息
-- **状态**：未解决
+- **状态**：已解决（`src/messages/ratelimit.mjs`：5 秒 5 条 / 60 秒 30 条，超限 429 + `Retry-After`；非法请求不占配额）
 
 ### AUD-011 没有备份/恢复/迁移流程
 
 - **证据**：只依赖 `data/*.json`；没有备份脚本或导出
 - **影响**：磁盘损坏/误删后无法恢复
 - **建议**：`scripts/backup.mjs` 打包 data + 时间戳；README 写恢复步骤
-- **状态**：未解决
+- **状态**：已解决（`npm run backup`，tar.gz + manifest/sha256，默认保留 10 份；`backups/` 已 gitignore；README 有恢复步骤）
 
 ### AUD-012 没有部署/CI 说明
 
@@ -110,3 +110,13 @@
 - README 页面/功能/测试数：已更新
 - 默认 `HOST`：从 `0.0.0.0` 改为 `127.0.0.1`
 - 私信/管理员/评价测试：已补，81 个测试通过
+
+### v12（P1–P4 与 P2/P3 第 5–10 项）
+
+- `admin.html` 调用未定义 `loadLegacyStats()` 导致后台假报「网络异常」：已移除
+- 私信零限流：见 AUD-010
+- `/api/budget`、`/api/bids`、`/api/bid-result` 匿名可读：改为仅管理员（401/403）
+- 订单改标题后讨论帖不同步：`syncThreadForOrder()` 按标题/描述/分类/地点/预算变化同步
+- 写接口同源校验：缺 `Origin` 时用 `Sec-Fetch-Site: cross-site` 兜底拒绝，并补 5 条测试
+- `data/forum.json` 清理了一条软删除的乱码孤儿帖 `订单讨论：???????`（先备份 `backups/data-20261204-234439.tar.gz`）
+- 测试：81 → 93 个用例（新增同源 5、旧接口鉴权/私信限流/标题同步/数据工具/chain 入口）

@@ -1,6 +1,6 @@
-# 论坛与订单讨论帖（T-003）
+# 论坛数据与接口（T-003）
 
-本文说明论坛的存储、接口与「订单讨论帖」复用点，供 T-004（抢单）直接调用，不需要复制论坛代码。
+本文说明论坛的存储与接口。**论坛与发单/抢单是两套独立数据**：订单服务不导入论坛模块，建单、改单、删单都不会写入或删除论坛帖子；需要讨论时由用户自行到 `/forum/new` 发帖。
 
 ## 1. 数据文件
 
@@ -13,18 +13,18 @@
 ```json
 {
   "version": 1,
-  "boards": [{ "slug": "demand", "name": "需求讨论", "description": "需求澄清与订单讨论" }],
+  "boards": [{ "slug": "demand", "name": "需求讨论", "description": "需求澄清与自由讨论" }],
   "threads": [
     {
       "id": "thr_...",
       "boardSlug": "demand",
       "authorId": "usr_...",
-      "title": "订单讨论：标题",
+      "title": "示例帖子标题",
       "content": "正文",
       "status": "PUBLISHED",
       "pinned": false,
-      "refType": "ORDER",
-      "refId": "ord_...",
+      "refType": null,
+      "refId": null,
       "createdAt": "2026-11-19T00:00:00.000Z",
       "updatedAt": "2026-11-19T00:00:00.000Z"
     }
@@ -52,37 +52,22 @@
 
 页面：`/forum`、`/forum/board/:slug`、`/forum/thread/:id`、`/forum/new`。用户内容在前端一律用 `textContent` 渲染，禁止 `innerHTML`。
 
-## 3. 订单讨论帖：给 T-004 的契约
+## 3. 与订单的关系（已解耦）
 
-T-004 创建订单后调用 `src/forum/service.mjs` 的 `createThread`（也可从 `src/forum/index.mjs` 引入）：
+早期版本会在建单时自动生成一条「订单讨论」帖，并保存 `order.threadId`。该机制已移除：
 
-```js
-import { createThread } from '../forum/service.mjs';
+- `src/orders/service.mjs` 不再导入 `src/forum/**`，建单/改单/删单只读写 `data/orders.json`；
+- 订单接口不再返回 `threadId`；
+- 论坛列表不再显示「订单讨论」标签，帖子详情也不再展示 `ORDER ord_xxx`；
+- 历史数据里可能仍有旧的 `threadId` 字段与旧帖，代码会忽略它们，不影响任何功能。
 
-const thread = await createThread({
-  boardSlug: 'demand',              // 需求讨论板块
-  title: `订单讨论：${order.title}`,  // 4–80 字
-  content: `${order.description}\n地点：${order.location}\n预算：¥${order.priceCny}`,
-  authorId: buyerId,                // 服务端会话里的 user.id，不来自请求 body
-  refType: 'ORDER',                 // 目前支持 ORDER / REQUIREMENT
-  refId: order.id,                  // 1–64 位字母/数字/下划线/连字符
-});
-
-order.threadId = thread.id;         // 订单详情页链接 /forum/thread/{threadId}
-```
-
-约束：
-
-- `refType` 与 `refId` 必须同时提供或同时省略；`refType` 只接受 `ORDER`、`REQUIREMENT`。
-- `createThread` 直接抛 `HttpError`（400/401）；T-004 若要对外返回 JSON，需在路由层捕获转换。
-- 函数签名被 T-004 依赖后不要随意改动；要扩展请只加可选字段。
-- 标题建议带订单前缀（如 `订单讨论：`），前端用 `refType === 'ORDER'` 显示「订单讨论」标签。
+`createThread` 仍接受可选的 `refType` / `refId`（同时提供或同时省略），用于将来可能的「需求帖」标记；订单服务不再使用。
 
 ## 4. 测试
 
 - `tests/site/forum.test.mjs`：公开读、登录发帖、标题/正文长度校验、页面路由、T-001 接口不回归。
 - `tests/site/forum-interactions.test.mjs`：回复立即可见、回复长度校验、点赞两次取消且不重复。
 - `tests/site/forum-delete.test.mjs`：作者软删除后列表/详情不可见、非作者 403、重复删除 404。
-- `tests/site/forum-order-link.test.mjs`：`createThread` 写入 `refType=ORDER/refId`，详情返回关联。
+- `tests/site/orders-forum-separation.test.mjs`：建单/改单/删单不改论坛数据，论坛发帖也不影响订单。
 
 测试统一用临时 `AUTH_DATA_FILE` + `FORUM_DATA_FILE`，不写仓库 `data/`。

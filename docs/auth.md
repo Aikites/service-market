@@ -133,4 +133,4 @@ sm_session=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800
 2. 还原 `server.js`、`index.html`、`admin.html`、`.env.example`、`.gitignore`；
 3. 删除 `data/`（会一并删除用户与会话）。
 
-T-001 的 `/api/bids`、`/api/bid-result`、`/api/budget` 不依赖认证，回滚后照常工作。
+T-001 的 `/api/bids`、`/api/bid-result`、`/api/budget` 由 `server.js` 直接鉴权：匿名 401、非管理员 403，回滚时需连同这段判断一起还原。

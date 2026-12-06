@@ -56,15 +56,15 @@
 
 ## 4. 任务链控制层
 
-`chain/` 下 `loop.mjs`、`run.mjs`、`state.mjs`、`git.mjs`、`providers.mjs`、`report.mjs` 都是 0 字节；`chain/state.json` 也是 0 字节。
+（已处理）`chain/` 下 6 个 0 字节模块（`run/state/git/providers/report` 与 `loop`）已清理：`loop.mjs` 改为「明确未实现」入口，其余删除；`npm run chain` 现在打印说明并以退出码 1 结束，不再静默成功。`chain/plan|build|i18n|review|state|approve|reject|resume|cost` 九个子命令脚本一并移除。
 
 现状：
 
-- 任务卡/verify 脚本可用
-- 但自动编排、状态机、模型调用、评审报告生成不可用
-- README 已说明手动运行
+- 任务卡/verify 脚本可用（`chain/policy.json`、`pricing.json`、`schemas/**` 保留）
+- 自动编排、状态机、模型调用、评审报告生成不提供，README「已知限制」已写明
+- `chain/state.json` 仍为 0 字节，这是 verify 约定的 empty_state 语义，不是遗漏
 
-**建议**：要么补齐控制层，要么删掉空文件，避免误以为能 `node chain/loop.mjs`。
+**建议**：若将来要做自动编排，另建目录实现，不要复用这些占位名。
 
 ## 5. 新功能没有正式任务卡
 
