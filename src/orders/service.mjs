@@ -50,6 +50,16 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// 订单通知统一入口：状态已经落盘，通知写失败只记日志，绝不回滚业务。
+// 与 risk 记账同一口径——通知是"附加价值"，不是前置条件。
+async function notifyQuietly(payload) {
+  try {
+    await notify(payload);
+  } catch (error) {
+    console.error('[orders] 通知写入失败:', error && error.message ? error.message : error);
+  }
+}
+
 function userDirectory() {
   const directory = new Map();
   try {
@@ -256,6 +266,8 @@ export async function sweepExpiredOrders({ force = false } = {}) {
     // 待记账的「接单后超时未开始」：不能在 mutator 里写风控库，
     // 否则订单写队列会等风控写队列，反过来又等订单锁（两道锁互等）。
     const noStart = [];
+    // 待发的通知同理：通知有自己的写队列，一律攒到锁外发。
+    const notices = [];
 
     for (const order of store.orders) {
       if (expiredOpen(order)) {
@@ -266,6 +278,15 @@ export async function sweepExpiredOrders({ force = false } = {}) {
         order.autoClosed = true;
         order.updatedAt = at;
         closed += 1;
+        notices.push({
+          userId: order.buyerId,
+          type: NOTIFY_TYPE.ORDER_CANCELLED,
+          title: '订单已自动关闭',
+          body: `「${order.title}」超时没人接单，系统已自动关闭`,
+          link: `/orders/${order.id}`,
+          mergeKey: order.id,
+          meta: { orderId: order.id },
+        });
         continue;
       }
       if (expiredClaim(order)) {
@@ -287,11 +308,20 @@ export async function sweepExpiredOrders({ force = false } = {}) {
           order.noStartRecordedAt = previousClaimedAt;
           noStart.push({ orderId: order.id, userId: previousProvider, claimedAt: previousClaimedAt });
         }
+        notices.push({
+          userId: order.buyerId,
+          type: NOTIFY_TYPE.ORDER_RELEASED,
+          title: '订单已退回大厅',
+          body: `「${order.title}」的接单人超时未开始服务，订单已重新放回大厅`,
+          link: `/orders/${order.id}`,
+          mergeKey: order.id,
+          meta: { orderId: order.id },
+        });
         released += 1;
       }
     }
 
-    return { changed: closed + released, closed, released, noStart };
+    return { changed: closed + released, closed, released, noStart, notices };
   });
 
   // §3.7 记账放在写锁之外逐个做：风控写失败不影响「已经放回大厅」这个事实，只记服务端日志。
@@ -301,6 +331,11 @@ export async function sweepExpiredOrders({ force = false } = {}) {
     } catch (error) {
       console.error('[orders] 自动释放记账失败:', error && error.message ? error.message : error);
     }
+  }
+
+  // 超时关闭 / 自动释放都要告诉发单方：单子自己动了，不通知就只能靠反复刷页面。
+  for (const item of result.notices || []) {
+    await notifyQuietly(item);
   }
 
   return {
@@ -536,6 +571,20 @@ export async function completeOrder({ orderId, userId }) {
   } catch (error) {
     console.error('[orders] 刷量标记失败:', error && error.message ? error.message : error);
   }
+
+  // 完成后最该被提醒的是接单人：不提醒就没人回来互评，评价率上不去。
+  if (order.providerId) {
+    await notifyQuietly({
+      userId: order.providerId,
+      type: NOTIFY_TYPE.ORDER_COMPLETED,
+      title: '订单已完成',
+      body: `「${order.title}」已被发单方确认完成，去和对方互评吧`,
+      link: `/orders/${order.id}`,
+      mergeKey: order.id,
+      meta: { orderId: order.id },
+    });
+  }
+
   return publicOrder(order, userDirectory(), { viewerId: userId });
 }
 
@@ -588,6 +637,19 @@ export async function cancelOrder({ orderId, userId, reason }) {
     } catch (error) {
       console.error('[orders] 取消记账失败:', error && error.message ? error.message : error);
     }
+  }
+
+  // 已接单后取消，接单人的时间已经投入：必须主动告诉他，否则只能靠刷页面发现单没了。
+  if (result.previousStatus !== 'OPEN' && updated.providerId) {
+    await notifyQuietly({
+      userId: updated.providerId,
+      type: NOTIFY_TYPE.ORDER_CANCELLED,
+      title: '订单已被发单方取消',
+      body: `「${updated.title}」已被发单方取消${updated.cancelReason ? `：${updated.cancelReason}` : ''}`,
+      link: `/orders/${updated.id}`,
+      mergeKey: updated.id,
+      meta: { orderId: updated.id },
+    });
   }
 
   return publicOrder(updated, userDirectory(), { viewerId: userId });
@@ -665,6 +727,29 @@ export async function releaseOrder({ orderId, userId, reason, reasonCode = null 
     console.error('[orders] 放弃记账失败:', error && error.message ? error.message : error);
   }
 
+  // 发单方视角：CLAIMED 放弃 → 单回到大厅，还能被别人接；IN_PROGRESS 退出 → 单被关闭，需要重发。
+  if (result.phase === 'RELEASE') {
+    await notifyQuietly({
+      userId: result.order.buyerId,
+      type: NOTIFY_TYPE.ORDER_RELEASED,
+      title: '接单人已放弃，订单回到大厅',
+      body: `「${result.order.title}」的接单人已放弃，订单重新开放接单`,
+      link: `/orders/${result.order.id}`,
+      mergeKey: result.order.id,
+      meta: { orderId: result.order.id },
+    });
+  } else {
+    await notifyQuietly({
+      userId: result.order.buyerId,
+      type: NOTIFY_TYPE.ORDER_CANCELLED,
+      title: '接单人中途退出',
+      body: `「${result.order.title}」的接单人已退出服务，订单已关闭，可以重新发单`,
+      link: `/orders/${result.order.id}`,
+      mergeKey: result.order.id,
+      meta: { orderId: result.order.id },
+    });
+  }
+
   return publicOrder(result.order, userDirectory(), { viewerId: userId });
 }
 
@@ -715,11 +800,13 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
     ? reason.trim().slice(0, CANCEL_REASON_MAX)
     : '账号被封禁，系统自动处理';
 
-  return mutateStore((store) => {
+  const result = await mutateStore((store) => {
     const at = nowIso();
     let closed = 0;
     let released = 0;
     let abandoned = 0;
+    // 被封的是对方，受影响的是另一头：每个人都需要知道自己的单被系统动了。
+    const notices = [];
 
     for (const order of store.orders) {
       const asBuyer = order.buyerId === userId;
@@ -734,6 +821,17 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.bannedBuyer = true;
         order.updatedAt = at;
         closed += 1;
+        if (order.providerId) {
+          notices.push({
+            userId: order.providerId,
+            type: NOTIFY_TYPE.ORDER_CANCELLED,
+            title: '订单已关闭',
+            body: `「${order.title}」因发单方账号异常已被系统关闭`,
+            link: `/orders/${order.id}`,
+            mergeKey: order.id,
+            meta: { orderId: order.id },
+          });
+        }
         continue;
       }
 
@@ -748,6 +846,15 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.providerBanned = true;
         order.updatedAt = at;
         released += 1;
+        notices.push({
+          userId: order.buyerId,
+          type: NOTIFY_TYPE.ORDER_RELEASED,
+          title: '接单人已失效，订单回到大厅',
+          body: `「${order.title}」的接单人账号异常，订单已重新开放接单`,
+          link: `/orders/${order.id}`,
+          mergeKey: order.id,
+          meta: { orderId: order.id },
+        });
         continue;
       }
 
@@ -762,11 +869,26 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.providerBanned = true;
         order.updatedAt = at;
         abandoned += 1;
+        notices.push({
+          userId: order.buyerId,
+          type: NOTIFY_TYPE.ORDER_CANCELLED,
+          title: '服务已中止',
+          body: `「${order.title}」的接单人账号异常，订单已中止，可以重新发单`,
+          link: `/orders/${order.id}`,
+          mergeKey: order.id,
+          meta: { orderId: order.id },
+        });
       }
     }
 
-    return { closed, released, abandoned };
+    return { closed, released, abandoned, notices };
   });
+
+  for (const item of result.notices) {
+    await notifyQuietly(item);
+  }
+
+  return { closed: result.closed, released: result.released, abandoned: result.abandoned };
 }
 
 // 删除订单：只有发单方本人，且只能删 OPEN / 已取消的单。

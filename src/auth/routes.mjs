@@ -27,6 +27,7 @@ import {
 import { mutateStore, readStore } from './store.mjs';
 import { TOKEN_PURPOSE, consumeEmailToken, createEmailToken, verifyEmailToken } from './tokens.mjs';
 import { clientIp } from '../net/client-ip.mjs';
+import { normalizeName, nameProblem } from '../moderation/display-name.mjs';
 import { isDataError } from '../storage/data-error.mjs';
 
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
@@ -41,8 +42,6 @@ const LOGIN_IP_MAX_FAILURES = envInt('LOGIN_IP_MAX_FAILURES', 50, 1);
 const MAX_TRACKED_KEYS = 5000;
 const EMAIL_MAX_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const NAME_MIN_LENGTH = 2;
-const NAME_MAX_LENGTH = 30;
 
 const registerAttempts = new Map();
 const registerIpAttempts = new Map();
@@ -184,11 +183,12 @@ async function handleRegister(req, res) {
   }
   noteAttempt(registerAttempts, key, REGISTER_WINDOW_MS);
 
-  const name = String(body.name == null ? '' : body.name).trim();
-  const nameLength = [...name].length;
-  if (nameLength < NAME_MIN_LENGTH || nameLength > NAME_MAX_LENGTH) {
-    return sendError(res, 400, `称呼需 ${NAME_MIN_LENGTH}–${NAME_MAX_LENGTH} 个字符`);
-  }
+  // V21-2：昵称会原样进别人的通知正文（"某某 回复了…"），是长期展示位，
+  // 必须过敏感词与官方保留词；含零宽直接拒绝，避免 "\u200b\u200b" 骗过最小长度。
+  if (typeof body.name !== 'string') return sendError(res, 400, '请填写称呼');
+  const name = normalizeName(body.name);
+  const displayNameProblem = nameProblem(name);
+  if (displayNameProblem) return sendError(res, 400, displayNameProblem);
 
   const password = typeof body.password === 'string' ? body.password : '';
   const passwordProblem = checkPasswordPolicy(password, email);

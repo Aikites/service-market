@@ -40,7 +40,7 @@ beforeAll(async () => {
     ADMIN_EMAIL: 'paging-admin@example.com',
     ADMIN_PASSWORD: 'Admin-pass-123',
   });
-  await registerUser(server.base, { name: '引导管理员' });
+  await registerUser(server.base, { name: '引导巡检员' });
   const login = await postJson(server.base, '/api/auth/login', {
     email: 'paging-admin@example.com',
     password: 'Admin-pass-123',

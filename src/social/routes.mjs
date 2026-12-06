@@ -92,7 +92,18 @@ export async function handleSocialRoute(req, res, pathname, searchParams = new U
     await route.handle(req, res, { match: route.pattern.exec(pathname), searchParams });
   } catch (error) {
     if (error instanceof HttpError) {
-      sendJson(res, error.status, { ok: false, error: error.message });
+      // 关注频控是 RateLimitError（429 带 retryAfter）：把建议等待时间一并返回，
+      // 前端才能显示"请 8 秒后再试"而不是干巴巴一句失败。
+      if (error.status === 429 && error.retryAfter) {
+        sendJson(
+          res,
+          429,
+          { ok: false, error: error.message, retryAfter: error.retryAfter },
+          { 'retry-after': String(error.retryAfter) }
+        );
+      } else {
+        sendJson(res, error.status, { ok: false, error: error.message });
+      }
     } else if (isDataError(error)) {
       console.error('[social] 数据文件异常:', error.kind || 'unknown');
       sendJson(res, 503, { ok: false, error: '数据文件异常，请联系管理员' });

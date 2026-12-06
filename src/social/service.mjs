@@ -4,11 +4,13 @@
 //   - 关注是单向的，重复关注幂等，再调一次取关；
 //   - 不能关注自己、不能关注不存在的账号、被封禁账号不可被关注；
 //   - 个人主页公开：昵称、加入时间、信用档位、统计、最近帖子；**不返回邮箱、IP、处罚明细**；
-//   - 动态流 = 关注的人 + 自己的帖子，按时间倒序；没有关注时回全站热门并标 fallback。
+//   - 动态流 = 关注的人 + 自己的帖子，按时间倒序；没有关注时回全站热门并标 fallback；
+//   - 关注数与频率都有闸：social.json 每次关注整份重写，不限制就是写放大入口。
 
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
 import { THREAD_STATUS, readStore as readForumStore } from '../forum/store.mjs';
+import { createRateLimiter } from '../messages/ratelimit.mjs';
 import { reputationOf } from '../reviews/service.mjs';
 import { creditTier } from '../risk/service.mjs';
 import { mutateStore, readStore } from './store.mjs';
@@ -18,6 +20,28 @@ const FEED_PAGE_SIZE = 10;
 const MAX_FEED_PAGE_SIZE = 20;
 const MAX_LIST = 50;
 const RECENT_THREADS = 5;
+
+// 关注上限：文件存储下每一次关注都要重写整份 social.json，
+// 无上限时一个脚本就能把文件灌到十几 MB，之后每次读写都变慢。500 对小站足够。
+const MAX_FOLLOWING = (() => {
+  const parsed = Number(process.env.MAX_FOLLOWING);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 500;
+})();
+
+// 频控：正常用户不会 10 秒内关注十几个人；脚本刷关注会先撞到这里。
+// 按用户计（跨会话），进程内窗口，重启清零，与文件存储的单实例边界一致。
+const followLimiter = createRateLimiter({
+  burstWindowMs: 10_000,
+  burstLimit: 10,
+  sustainedWindowMs: 60_000,
+  sustainedLimit: 30,
+  label: '关注',
+});
+
+// 仅供测试使用：清空关注频控计数。
+export function resetFollowRateLimit() {
+  followLimiter.reset();
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -89,6 +113,8 @@ export function followState({ followerId, followeeId }) {
 
 export async function toggleFollow({ followerId, followeeId } = {}) {
   const me = assertId(followerId, '当前用户 id');
+  // 频控在读盘前：被限的请求不该先做一次全量读，否则刷得越猛 IO 越大。
+  followLimiter.assertAllowed(me);
   const target = assertId(followeeId, '目标用户 id');
   if (me === target) throw new HttpError(400, '不能关注自己');
 
@@ -104,6 +130,11 @@ export async function toggleFollow({ followerId, followeeId } = {}) {
     if (index >= 0) {
       store.follows.splice(index, 1);
       return { following: false };
+    }
+    // 上限在写锁内判：并发关注也数得准，不会两个请求同时看到「499 人」都放过去。
+    const following = store.follows.filter((follow) => follow.followerId === me).length;
+    if (following >= MAX_FOLLOWING) {
+      throw new HttpError(409, `最多关注 ${MAX_FOLLOWING} 人，请先取消一些关注`);
     }
     store.follows.push({ followerId: me, followeeId: target, createdAt: nowIso() });
     return { following: true };

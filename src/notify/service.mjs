@@ -10,6 +10,9 @@ import { mutateStore, newId, readStore } from './store.mjs';
 
 export const NOTIFY_TYPE = {
   ORDER_CLAIMED: 'ORDER_CLAIMED', // 我的单被接走
+  ORDER_COMPLETED: 'ORDER_COMPLETED', // 我接的单被发单方确认完成
+  ORDER_CANCELLED: 'ORDER_CANCELLED', // 我参与的单被取消 / 接单人中途退出
+  ORDER_RELEASED: 'ORDER_RELEASED', // 我的单被放回大厅（主动放弃或超时自动释放）
   FORUM_REPLY: 'FORUM_REPLY', // 帖子收到回复
   REVIEW_RECEIVED: 'REVIEW_RECEIVED', // 收到评价
   RISK_NOTICE: 'RISK_NOTICE', // 风控处罚 / 申诉结果

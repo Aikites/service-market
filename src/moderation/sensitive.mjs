@@ -5,7 +5,9 @@
 //   - 错误文案不回显命中的词，否则接口就成了词表探测工具；
 //   - 内置词表保守，只放明确违规项，不收「测试」「刷单」这类高频中性词，防误伤；
 //   - SENSITIVE_WORDS 可追加（逗号分隔），MODERATION_DISABLED=1 可整体关闭（应急用）；
-//   - 先做 NFKC 归一 + 去空白 + 小写，全角与拆字写法也能命中。
+//   - 归一顺序：NFKC → 去掉零宽/格式字符 → 小写 → 去空白；
+//   - 再对去标点的紧凑文本做一次匹配：`赌·博`、`赌-博`、`赌\u200b博` 都能命中，
+//     零宽字符不属于 \s，只去空白会被绕过（V21-3）。
 
 import { HttpError } from '../auth/http.mjs';
 
@@ -48,11 +50,21 @@ function wordList(env) {
   return result;
 }
 
+// 零宽 / 格式字符（Cf）：U+200B/200C/200D、U+FEFF、U+00AD、U+202E 等，都不属于 \s。
+const INVISIBLE_RE = /\p{Cf}/gu;
+// 只用于二次匹配：去掉标点与符号，防「赌·博」「赌-博」这种插入分隔符的写法。
+const SEPARATOR_RE = /[^\p{L}\p{N}]+/gu;
+
 function normalize(value) {
   return String(value == null ? '' : value)
     .normalize('NFKC')
     .toLowerCase()
+    .replace(INVISIBLE_RE, '')
     .replace(/\s+/g, '');
+}
+
+function compact(value) {
+  return value.replace(SEPARATOR_RE, '');
 }
 
 export function enabled(env = process.env) {
@@ -65,8 +77,16 @@ export function findHit(text, env = process.env) {
   if (!enabled(env)) return null;
   const flat = normalize(text);
   if (!flat) return null;
-  for (const word of wordList(env)) {
+  const words = wordList(env);
+  for (const word of words) {
     if (flat.includes(word)) return { word };
+  }
+  // 二次匹配：只在去掉标点后文本有变化时才做，避免每串都多扫一遍词表。
+  const packed = compact(flat);
+  if (packed && packed !== flat) {
+    for (const word of words) {
+      if (packed.includes(word)) return { word };
+    }
   }
   return null;
 }

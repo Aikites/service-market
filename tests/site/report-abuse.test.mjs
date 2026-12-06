@@ -65,7 +65,7 @@ describe('举报频控与驳回冷却', () => {
   });
 
   it('举报被驳回后 24 小时内不能对同一目标重报', async () => {
-    const admin = await registerUser(server.base, { name: '冷却管理员' });
+    const admin = await registerUser(server.base, { name: '冷却巡检员' });
     await promoteToAdmin(admin.payload.user.id);
     const author = await registerUser(server.base, { name: '冷却帖作者' });
     const reporter = await registerUser(server.base, { name: '冷却举报人' });
@@ -103,7 +103,7 @@ describe('举报频控与驳回冷却', () => {
   });
 
   it('管理员处置能写入备注，并在列表里读回', async () => {
-    const admin = await registerUser(server.base, { name: '备注管理员' });
+    const admin = await registerUser(server.base, { name: '备注巡检员' });
     await promoteToAdmin(admin.payload.user.id);
     const author = await registerUser(server.base, { name: '备注帖作者' });
     const reporter = await registerUser(server.base, { name: '备注举报人' });

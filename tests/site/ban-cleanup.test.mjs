@@ -38,7 +38,7 @@ afterAll(async () => {
 
 describe('封禁清存量', () => {
   it('封禁后帖子下架、进行中订单关闭、不能再被私信、找人搜不到', async () => {
-    const admin = await registerUser(server.base, { name: '清理管理员' });
+    const admin = await registerUser(server.base, { name: '清理维护员' });
     await promoteToAdmin(admin.payload.user.id);
 
     const author = await registerUser(server.base, { name: '违规发单方' });
@@ -93,7 +93,7 @@ describe('封禁清存量', () => {
   });
 
   it('接单人被封时，已接未开始的单释放回大厅并记次数', async () => {
-    const admin = await registerUser(server.base, { name: '释放管理员' });
+    const admin = await registerUser(server.base, { name: '释放维护员' });
     await promoteToAdmin(admin.payload.user.id);
 
     const buyer = await registerUser(server.base, { name: '释放测试发单方' });

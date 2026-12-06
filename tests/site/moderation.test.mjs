@@ -137,7 +137,7 @@ describe('举报处置与封禁', () => {
   it('非管理员不能读举报列表；管理员可处置，重复处置 409', async () => {
     const author = await registerUser(server.base, { name: '被举报作者' });
     const reporter = await registerUser(server.base, { name: '举报人' });
-    const admin = await registerUser(server.base, { name: '管理员' });
+    const admin = await registerUser(server.base, { name: '巡检员' });
     await promoteToAdmin(admin.payload.user.id);
 
     const thread = await createThread(author.cookie);
@@ -177,7 +177,7 @@ describe('举报处置与封禁', () => {
   });
 
   it('封禁后旧会话失效、登录被拒；解封后恢复', async () => {
-    const admin = await registerUser(server.base, { name: '封禁管理员' });
+    const admin = await registerUser(server.base, { name: '封禁巡检员' });
     await promoteToAdmin(admin.payload.user.id);
     const target = await registerUser(server.base, { name: '被封用户', email: 'ban_target@example.com' });
     const targetId = target.payload.user.id;

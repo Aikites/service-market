@@ -119,7 +119,7 @@ describe('通知中心', () => {
     expect(payload.unread).toBe(1);
   }, 30000);
 
-  it('被评价方收到 REVIEW_RECEIVED', async () => {
+  it('被评价方收到 REVIEW_RECEIVED，且完成时已收到 ORDER_COMPLETED', async () => {
     expect((await postJson(server.base, `/api/orders/${orderId}/start`, {}, bob.cookie)).status).toBe(200);
     expect((await postJson(server.base, `/api/orders/${orderId}/complete`, {}, alice.cookie)).status).toBe(200);
 
@@ -132,11 +132,19 @@ describe('通知中心', () => {
     expect(review.status).toBe(201);
 
     const payload = await listNotices(bob.cookie);
+
+    // v21：完成订单会主动提醒接单人去互评——评价率低的根因就是没人回来点第二次。
+    const completions = payload.items.filter((item) => item.type === 'ORDER_COMPLETED');
+    expect(completions).toHaveLength(1);
+    expect(completions[0].body).toContain('确认完成');
+    expect(completions[0].link).toBe(`/orders/${orderId}`);
+
     const reviews = payload.items.filter((item) => item.type === 'REVIEW_RECEIVED');
     expect(reviews).toHaveLength(1);
     expect(reviews[0].body).toContain('5 星');
     expect(reviews[0].link).toBe(`/orders/${orderId}`);
-    expect(payload.unread).toBe(1);
+    // 两条未读：完成提醒 + 收到评价。
+    expect(payload.unread).toBe(2);
   }, 30000);
 
   it('未登录 401；用别人的通知 id 标记已读不影响对方', async () => {
@@ -157,8 +165,9 @@ describe('通知中心', () => {
     expect(forged.status).toBe(200);
     expect(forgedBody.changed).toBe(0);
 
+    // bob 有两条未读（完成提醒 + 收到评价），alice 拿他的 id 标记一条都不该生效。
     const bobAfter = await listNotices(bob.cookie);
-    expect(bobAfter.unread).toBe(1);
-    expect(bobAfter.items[0].readAt).toBeNull();
+    expect(bobAfter.unread).toBe(2);
+    expect(bobAfter.items.every((item) => item.readAt === null)).toBe(true);
   }, 30000);
 });

@@ -86,6 +86,42 @@ describe('敏感词拦截', () => {
     expect(custom.status).toBe(400);
   }, 40000);
 
+  it('零宽字符与标点拆字绕不过去（V21-3）', async () => {
+    const user = await registerUser(server.base, { name: '拆字测试用户' });
+
+    // 零宽/格式字符不属于 \s，旧实现只去空白，插一个 U+200B 就能通过。
+    const zeroWidth = ['赌\u200b博', '赌\u200c博', '赌\u200d博', '赌\ufeff博', '赌\u00ad博'];
+    // 去标点的二次匹配：这些在映射成「赌博」后命中。
+    const splitByPunctuation = ['赌·博', '赌-博', '赌.博'];
+
+    for (const phrase of [...zeroWidth, ...splitByPunctuation]) {
+      const response = await postJson(
+        server.base,
+        '/api/forum/threads',
+        {
+          boardSlug: 'chat',
+          title: '拆字绕过测试帖',
+          content: `正文里写了${phrase}两个字，长度足够通过校验。`,
+        },
+        user.cookie
+      );
+      expect(response.status, `${JSON.stringify(phrase)} 应被拦截`).toBe(400);
+    }
+
+    // 对照：把这些字符用在正常内容里不该误伤。
+    const fine = await postJson(
+      server.base,
+      '/api/forum/threads',
+      {
+        boardSlug: 'chat',
+        title: '正常的时间·地点说明',
+        content: '活动地点在上海-静安，欢迎正常交流，中间带标点没有问题。',
+      },
+      user.cookie
+    );
+    expect(fine.status).toBe(201);
+  }, 40000);
+
   it('MODERATION_DISABLED=1 时放行（应急开关）', async () => {
     const off = await startServer({ MODERATION_DISABLED: '1' });
     try {

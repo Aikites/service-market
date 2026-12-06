@@ -299,6 +299,10 @@
 
 补充（v19）：风控处罚与申诉结果会通过通知中心（`src/notify/*`、`GET /api/notifications`）主动告知用户，处罚通知只在 `until` 非空（有实际限制）时产生，纯警告不打扰；合并键为 `penaltyId`，同一条处罚的「限制 → 申诉结果」各一条。
 
+补充（v21）：通知从 4 类扩到 7 类，补上订单后半程——`ORDER_COMPLETED`（接单人收到，引导互评）、`ORDER_CANCELLED`（发单方取消 / 接单人中途退出 / 超时无人接单自动关闭）、`ORDER_RELEASED`（接单人放弃 / 超时未开始自动释放 / 接单人被封）。订单类合并键统一为 `orderId`，同一张单的同类通知只留一条未读，已读后不吞新事件。**通知只发给对方，不发给操作者本人**：自己点的取消不该再提醒自己一次。
+
+补充（v21）：`social.json` 的关注关系加了上限与频控（`MAX_FOLLOWING` 默认 500；10 秒 10 次 / 1 分钟 30 次），原因是关注每写一次就整份重写文件，无限制时脚本可把文件灌到 MB 级。上限在写锁内判，取关后立刻释放额度。
+
 ---
 
 ## §7 与现有实现的对照（落地用）
@@ -360,7 +364,9 @@
 | §3.6 接单上限（v19） | `src/risk/rules.mjs#CLAIM_LIMITS`、`service.mjs#claimQuota / assertCanClaimQuota`、`orders/service.mjs#claimOrder` | 在途 3 / 每日 10，高信用 4 / 15；抢单流水存 `order.claims`；额度检查在订单写锁内 | `claim-limit`（3 项） |
 | §4.7 发单方取消（v19） | `rules.mjs#BUYER_CANCEL_LIMITS`、`service.mjs#recordBuyerCancel`、`orders/service.mjs#cancelOrder` | 只对 CLAIMED / IN_PROGRESS 计数；3 次 2h、5 次 24h，与 §4 违约分开 | `buyer-cancel`（4 项） |
 | §3.7 超时未开始（v19） | `rules.mjs#NO_START_LIMITS`、`service.mjs#recordProviderNoStart`、`orders/service.mjs#sweepExpiredOrders` | 自动释放时在写锁外记账；幂等键 = 订单 + 用户 + 抢单时间 | `claim-no-start`（4 项） |
-| §6 通知中心（v19） | `src/notify/{store,service,routes}.mjs`、`assets/notify.js` | 接单/回复/评价/处罚申诉 4 类事件；每用户 200 条上限；未读红点 + 60 秒轮询；私信不重复通知 | `notifications`（5 项） |
+| §6 通知中心（v19 / v21） | `src/notify/{store,service,routes}.mjs`、`assets/notify.js`、`orders/service.mjs#notifyQuietly` | v19：接单/回复/评价/处罚申诉 4 类；v21 扩到 7 类，补完成/取消/释放三个订单后半程事件，接在完成、取消、放弃、自动释放、超时关闭、批量封禁六处；合并键 `orderId`；每用户 200 条上限；私信不重复通知 | `notifications`（5 项）、`order-notices`（5 项） |
+| v21 关注上限与频控 | `src/social/service.mjs#MAX_FOLLOWING / followLimiter` | 上限默认 500（写锁内判，取关即释放额度）；10 秒 10 次 / 1 分钟 30 次，超限 429 + `retry-after` | `social-limits`（2 项） |
+| v21 称呼与敏感词 | `src/moderation/display-name.mjs`、`sensitive.mjs#findHit`、`src/auth/routes.mjs#handleRegister` | 昵称过敏感词 + 官方保留词 + 零宽/控制字符拒绝，长度按可见字符算；敏感词匹配先剥 Cf 类零宽，再去标点做二次匹配 | `display-name`（5 项）、`sensitive-words`（3 项） |
 | §3.5 申诉上限与频控（v19） | `rules.mjs#APPEAL_LIMITS`、`src/risk/ratelimit.mjs`、`service.mjs#appealPenalty` | `appealCount` 落库，2 次用尽 409；1 分钟 3 次 / 1 小时 10 次，超限 429 + `Retry-After` | `risk-control` §3.5（2 项） |
 | §4 违约风控 | `admin/routes.mjs#handleOrderBreach`、`service.mjs#recordBuyerBreach / recordProviderBreach` | 当日 3 次触发；二次触发 7 天；对称的接单方违约 3 次 → 限抢 24h | `risk-control` §4 |
 | §5 拉黑联动 | `service.mjs#claimBlockedBy / reviewBlockedBy` | 单向默认，`BLOCK_BIDIRECTIONAL=1` 切双向；只管拉黑后新建的单 | `risk-control` §5 |
