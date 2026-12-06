@@ -524,6 +524,25 @@ export async function deleteThreadAsAdmin({ threadId } = {}) {
   });
 }
 
+// 管理员置顶：只对仍公开的帖子生效。取消置顶后 pinned=false，排序自然回落。
+// 置顶是运营位，不产生通知——作者看到的是"帖子被顶上去了"，不需要打扰。
+export async function setThreadPinned({ threadId, pinned } = {}) {
+  await ensureStore();
+
+  return mutateStore((store) => {
+    const thread = store.threads.find((item) => item.id === threadId);
+    if (!thread) throw new HttpError(404, '帖子不存在');
+    if (thread.status !== THREAD_STATUS.PUBLISHED) {
+      throw new HttpError(409, '已删除的帖子不能置顶');
+    }
+
+    const next = pinned === true;
+    thread.pinned = next;
+    thread.updatedAt = nowIso();
+    return { threadId: thread.id, pinned: next };
+  });
+}
+
 // 封禁时清理存量：把该作者仍公开的帖子连同回复一起软删除。
 // 只改 status，不物理删记录，解封后也能人工追溯。
 export async function hideThreadsOfAuthor({ authorId } = {}) {

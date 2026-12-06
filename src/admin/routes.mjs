@@ -5,6 +5,7 @@
 //   GET    /api/admin/users             用户列表（含发帖数、发单数）
 //   PATCH  /api/admin/users/:id         调整角色（USER / ADMIN）
 //   GET    /api/admin/threads           帖子列表（可含已删除）
+//   POST   /api/admin/threads/:id/pin   置顶/取消置顶 { pinned: boolean }
 //   DELETE /api/admin/threads/:id       管理员软删除任意帖子
 //   GET    /api/admin/orders            全部订单（不限状态）
 //   GET    /api/admin/reports           举报列表（默认待处理）
@@ -29,7 +30,7 @@ import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/htt
 import { requireAdmin } from '../auth/middleware.mjs';
 import { revokeUserSessions } from '../auth/session.mjs';
 import { mutateStore as mutateAuthStore, readStore as readAuthStore } from '../auth/store.mjs';
-import { deleteThreadAsAdmin, hideThreadsOfAuthor } from '../forum/service.mjs';
+import { deleteThreadAsAdmin, hideThreadsOfAuthor, setThreadPinned } from '../forum/service.mjs';
 import { ensureStore as ensureForumStore, readStore as readForumStore } from '../forum/store.mjs';
 import { cancelOrdersOfUser, getOrder, listOrders, markOrderBreach } from '../orders/service.mjs';
 import { voidOrderReviews } from '../reviews/service.mjs';
@@ -221,6 +222,16 @@ async function handleThreads(req, res, ctx) {
       createdAt: thread.createdAt,
     })),
   });
+}
+
+async function handleThreadPin(req, res, ctx) {
+  assertSameOrigin(req);
+  await requireAdmin(req);
+  const body = await readJsonBody(req);
+  // 只认布尔值：传 "false" 字符串这种模糊输入直接 400，避免把取消置顶做成置顶。
+  if (typeof body.pinned !== 'boolean') throw new HttpError(400, 'pinned 必须是布尔值');
+  const result = await setThreadPinned({ threadId: ctx.match[1], pinned: body.pinned });
+  return sendJson(res, 200, { ok: true, ...result });
 }
 
 async function handleThreadDelete(req, res, ctx) {
@@ -513,6 +524,7 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/users$/, handle: handleUsers },
   { method: 'PATCH', pattern: new RegExp(`^/api/admin/users/${ID}$`), handle: handleUserRole },
   { method: 'GET', pattern: /^\/api\/admin\/threads$/, handle: handleThreads },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/threads/${ID}/pin$`), handle: handleThreadPin },
   { method: 'DELETE', pattern: new RegExp(`^/api/admin/threads/${ID}$`), handle: handleThreadDelete },
   { method: 'GET', pattern: /^\/api\/admin\/orders$/, handle: handleOrders },
   { method: 'GET', pattern: /^\/api\/admin\/reports$/, handle: handleReports },

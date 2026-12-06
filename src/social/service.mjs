@@ -202,10 +202,11 @@ export function getProfile({ userId, viewerId = null } = {}) {
   const counts = followState({ followerId: viewerId || '', followeeId: id });
   const reputation = reputationOf(id);
 
+  // 不下发 role：公开资料页对匿名访客也开放，管理员账号的 role 等于
+  // 把「谁是站内权限最高的人」标出来。本人的角色仍可从 /api/auth/me 拿到。
   return {
     id: user.id,
     name: nameOf(users, id),
-    role: user.role,
     joinedAt: user.createdAt || null,
     status: user.status === 'BANNED' ? 'BANNED' : 'ACTIVE',
     creditTier: creditTier(id),

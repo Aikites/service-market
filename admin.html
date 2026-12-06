@@ -647,6 +647,14 @@
               if (thread.status === "DELETED") {
                 opCell.appendChild(document.createTextNode("已删除"));
               } else {
+                const pinButton = document.createElement("button");
+                pinButton.type = "button";
+                pinButton.className = "mini";
+                pinButton.textContent = thread.pinned ? "取消置顶" : "置顶";
+                pinButton.addEventListener("click", () => togglePin(thread, pinButton));
+                opCell.appendChild(pinButton);
+                opCell.appendChild(document.createTextNode(" "));
+
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "mini danger";
@@ -660,6 +668,24 @@
             setMessage($("threads-message"), "", "");
           } catch (error) {
             setMessage($("threads-message"), error.message, "error");
+          }
+        }
+
+        async function togglePin(thread, button) {
+          const next = !thread.pinned;
+          button.disabled = true;
+          setMessage($("threads-message"), next ? "置顶中…" : "取消置顶中…", "");
+          try {
+            await api("/api/admin/threads/" + encodeURIComponent(thread.id) + "/pin", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ pinned: next }),
+            });
+            setMessage($("threads-message"), (next ? "已置顶：" : "已取消置顶：") + thread.title, "ok");
+            await loadThreads();
+          } catch (error) {
+            setMessage($("threads-message"), error.message, "error");
+            button.disabled = false;
           }
         }
 
