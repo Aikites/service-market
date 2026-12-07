@@ -220,6 +220,7 @@ async function main() {
       const pages = [
         '/', '/hall', '/forum', '/forum/new', '/orders', '/orders/new', '/my-orders',
         '/messages', '/profile', '/login', '/register', '/forgot-password', '/feed',
+        '/assets/share.js', '/assets/notify.js',
       ];
       const bad = [];
       for (const page of pages) {

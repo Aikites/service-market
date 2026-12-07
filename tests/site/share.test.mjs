@@ -105,6 +105,13 @@ describe('转发计数', () => {
     expect(wrongMethod.status).toBe(405);
   });
 
+  it('转发脚本可被浏览器加载', async () => {
+    const response = await getJson(server.base, '/assets/share.js');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type') || '').toContain('javascript');
+    expect(await response.text()).toContain('share-count');
+  });
+
   it('分享计数不篡改订单与帖子本身', async () => {
     const buyer = await registerUser(server.base, { name: '转发丁' });
     const order = await createOrder(buyer.cookie);
