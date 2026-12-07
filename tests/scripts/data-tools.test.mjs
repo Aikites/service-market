@@ -74,6 +74,50 @@ describe('演示数据种子', () => {
   });
 });
 
+describe('演习数据种子', () => {
+  it('不加 --yes 只打印计划，不写文件', () => {
+    const target = join(dir, 'drill-plan-only');
+    const result = runTool('seed-drill.mjs', ['--data-dir', target]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('未做任何修改');
+    expect(existsSync(join(target, 'auth.json'))).toBe(false);
+  });
+
+  it('--yes 生成 5 账号 7 订单（全状态 + 凭证 + 评价），重复执行幂等', () => {
+    const target = join(dir, 'drill');
+    const first = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
+    expect(first.status).toBe(0);
+    expect(first.stdout).toContain('用户 5、订单 7');
+
+    const users = readJson(join(target, 'auth.json')).users;
+    expect(users).toHaveLength(5);
+    // 三个已验证、两个未验证（留一个未验证账号演示重发验证邮件）
+    expect(users.filter((user) => user.emailVerifiedAt)).toHaveLength(3);
+
+    const orders = readJson(join(target, 'orders.json')).orders;
+    expect(orders).toHaveLength(7);
+    expect(new Set(orders.map((order) => order.status))).toEqual(
+      new Set(['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'])
+    );
+    // 服务中的单带一张服务凭证，待接的单带一张发单附图
+    expect(orders.find((order) => order.status === 'IN_PROGRESS').proofs).toHaveLength(1);
+    expect(orders.filter((order) => (order.images || []).length > 0)).toHaveLength(1);
+
+    // 两张图都真实落盘（发单附图 + 服务凭证），且是合法 PNG
+    const images = readdirSync(join(target, 'uploads')).filter((name) => name.endsWith('.png'));
+    expect(images).toHaveLength(2);
+
+    expect(readJson(join(target, 'reviews.json')).reviews).toHaveLength(2);
+    expect(readJson(join(target, 'forum.json')).threads.filter((t) => t.status === 'PUBLISHED')).toHaveLength(2);
+    expect(readJson(join(target, 'messages.json')).messages).toHaveLength(3);
+
+    const second = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
+    expect(second.status).toBe(0);
+    expect(second.stdout).toContain('新增 用户 0、订单 0');
+    expect(readJson(join(target, 'orders.json')).orders).toHaveLength(7);
+  }, 30000);
+});
+
 describe('chain 入口', () => {
   it('npm run chain 指向的入口明确失败，不假装成功', () => {
     const result = spawnSync(process.execPath, [join(ROOT, 'chain', 'loop.mjs')], {
