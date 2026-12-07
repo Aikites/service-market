@@ -138,7 +138,7 @@ describe('chain 入口', () => {
 });
 
 describe('数据备份', () => {
-  it('打包五个数据文件 + manifest，并按 --keep 清理旧包', async () => {
+  it('打包六个数据文件 + manifest，并按 --keep 清理旧包', async () => {
     const source = join(dir, 'seeded');
     const outDir = join(dir, 'backups');
     const env = {
@@ -149,6 +149,13 @@ describe('数据备份', () => {
       MESSAGES_DATA_FILE: join(source, 'messages.json'),
       REVIEWS_DATA_FILE: join(source, 'reviews.json'),
       REPORTS_DATA_FILE: join(source, 'reports.json'),
+      // 其余数据文件也必须指向临时目录：否则仓库 data/ 里存在 notifications.json 之类的文件时，
+      // 备份会把它们一并算进 manifest，条目数就随本地开发数据漂移。
+      RISK_DATA_FILE: join(source, 'risk.json'),
+      NOTIFICATIONS_DATA_FILE: join(source, 'notifications.json'),
+      SOCIAL_DATA_FILE: join(source, 'social.json'),
+      PROFILES_DATA_FILE: join(source, 'profiles.json'),
+      SHARES_DATA_FILE: join(source, 'shares.json'),
       // 备份会顺带打包图片目录，这里指向不存在的路径，避免把仓库 data/uploads 卷进用例
       UPLOAD_DIR: join(dir, 'no-uploads'),
     };
@@ -177,7 +184,15 @@ describe('数据备份', () => {
     const manifest = spawnSync('tar', ['-xzOf', latest, './manifest.json'], { cwd: outDir, encoding: 'utf8' });
     expect(manifest.status).toBe(0);
     const parsed = JSON.parse(manifest.stdout);
-    expect(parsed.files).toHaveLength(5);
+    // 列名字比数字更稳：以后再加数据文件时，这里会直接说清楚是哪几个。
+    expect(parsed.files.map((file) => file.name).sort()).toEqual([
+      'auth.json',
+      'forum.json',
+      'messages.json',
+      'notifications.json',
+      'orders.json',
+      'reviews.json',
+    ]);
     expect(parsed.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256))).toBe(true);
   }, 30000);
 
@@ -198,6 +213,8 @@ describe('数据备份', () => {
     // 命名不合规的文件不该进归档（上传目录里可能有误放的东西）
     writeFileSync(join(uploads, 'notes.txt'), 'junk');
     writeFileSync(join(source, 'auth.json'), '{"users":[]}');
+    // 装扮配置也要进归档：恢复备份后皮肤不能凭空消失（v27 起）。
+    writeFileSync(join(source, 'profiles.json'), '{"profiles":[]}');
 
     const result = spawnSync(process.execPath, [join(ROOT, 'scripts', 'backup.mjs'), '--out', outDir, '--keep', '0'], {
       cwd: ROOT,
@@ -209,6 +226,11 @@ describe('数据备份', () => {
         MESSAGES_DATA_FILE: join(source, 'messages.json'),
         REVIEWS_DATA_FILE: join(source, 'reviews.json'),
         REPORTS_DATA_FILE: join(source, 'reports.json'),
+        RISK_DATA_FILE: join(source, 'risk.json'),
+        NOTIFICATIONS_DATA_FILE: join(source, 'notifications.json'),
+        SOCIAL_DATA_FILE: join(source, 'social.json'),
+        PROFILES_DATA_FILE: join(source, 'profiles.json'),
+        SHARES_DATA_FILE: join(source, 'shares.json'),
         UPLOAD_DIR: uploads,
       },
       encoding: 'utf8',
@@ -220,6 +242,7 @@ describe('数据备份', () => {
     const listed = spawnSync('tar', ['-tzf', archive], { cwd: outDir, encoding: 'utf8' });
     expect(listed.status).toBe(0);
     expect(listed.stdout).toContain('./uploads/abcdefghijklmnop.png');
+    expect(listed.stdout).toContain('./profiles.json');
     expect(listed.stdout).not.toContain('notes.txt');
 
     const manifest = spawnSync('tar', ['-xzOf', archive, './manifest.json'], { cwd: outDir, encoding: 'utf8' });

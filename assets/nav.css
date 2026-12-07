@@ -1,0 +1,761 @@
+/* assets/nav.css —— 全站左侧导航栏（配合 assets/nav.js 使用）。
+ *
+ * 约定：
+ *   1. 页面只放 <link rel="stylesheet" href="/assets/nav.css"> 与
+ *      <script src="/assets/nav.js" defer></script>，导航 DOM 全由 nav.js 生成；
+ *   2. 所有类名以 appnav- 前缀，避免和页面自己的 .nav / .top / .who 撞车；
+ *   3. 颜色取页面已有的 CSS 变量，缺失时回落到本站深色主题；
+ *   4. 桌面为固定侧栏，≤900px 收成抽屉 + 顶栏。
+ */
+
+:root {
+  --appnav-w: 252px;
+  --appnav-w-mini: 76px;
+  --appnav-ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+html.appnav-collapsed {
+  --appnav-w: var(--appnav-w-mini);
+}
+
+body.appnav-on {
+  padding-left: var(--appnav-w);
+}
+
+/* ---------- 侧栏主体 ---------- */
+
+.appnav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 50;
+  width: var(--appnav-w);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px 12px;
+  border-right: 1px solid var(--line, #22304d);
+  background:
+    radial-gradient(420px 220px at 8% -8%, rgba(56, 189, 248, 0.14), transparent 62%),
+    linear-gradient(180deg, rgba(15, 24, 43, 0.97), rgba(7, 12, 24, 0.99));
+  box-shadow: 16px 0 44px rgba(0, 0, 0, 0.32);
+  color: var(--text, #e8eefb);
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  transition: width 0.18s ease, transform 0.24s var(--appnav-ease);
+}
+
+/* 品牌区 */
+
+.appnav-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 14px;
+}
+
+.appnav-logo {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #67e8f9, #38bdf8);
+  color: #04121d;
+  font-size: 15px;
+  font-weight: 800;
+  text-decoration: none;
+  box-shadow: 0 8px 20px rgba(56, 189, 248, 0.28);
+}
+
+.appnav-brandtext {
+  min-width: 0;
+}
+
+.appnav-brandname {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--text, #e8eefb);
+  text-decoration: none;
+}
+
+.appnav-brandsub {
+  display: block;
+  color: var(--muted, #93a4c3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.appnav-toggle {
+  flex: none;
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line, #22304d);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #93a4c3);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.appnav-toggle:hover {
+  color: var(--text, #e8eefb);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.appnav-toggle svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.18s ease;
+}
+
+.appnav-close {
+  display: none;
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--line, #22304d);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted, #93a4c3);
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.appnav-close:hover {
+  color: var(--text, #e8eefb);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+/* 菜单滚动区 */
+
+.appnav-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.appnav-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.appnav-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.26);
+}
+
+.appnav-cap {
+  padding: 14px 10px 6px;
+  color: var(--muted, #93a4c3);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.appnav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  color: var(--muted, #93a4c3);
+  font-size: 13.5px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.appnav-link + .appnav-link {
+  margin-top: 2px;
+}
+
+.appnav-link svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.appnav-link:hover {
+  color: var(--text, #e8eefb);
+  background: rgba(56, 189, 248, 0.09);
+}
+
+.appnav-link.is-active {
+  color: #04121d;
+  font-weight: 700;
+  background: linear-gradient(135deg, #67e8f9, #38bdf8);
+  box-shadow: 0 10px 24px rgba(56, 189, 248, 0.26);
+}
+
+.appnav-link.is-active svg {
+  stroke-width: 2.2;
+}
+
+.appnav-link:focus-visible,
+.appnav-toggle:focus-visible,
+.appnav-burger:focus-visible,
+.appnav-login:focus-visible,
+.appnav-register:focus-visible,
+.appnav-logout:focus-visible {
+  outline: 2px solid rgba(103, 232, 249, 0.75);
+  outline-offset: 2px;
+}
+
+.appnav-link[hidden] {
+  display: none;
+}
+
+/* 私信未读角标 */
+
+.appnav-count {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #fb7185;
+  color: #2b0710;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.appnav-count.is-hidden {
+  display: none;
+}
+
+.appnav-link.is-active .appnav-count {
+  background: rgba(4, 18, 29, 0.22);
+  color: #04121d;
+}
+
+/* ---------- 底部：用户 / 通知 / 登录 ---------- */
+
+.appnav-foot {
+  flex: none;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, #22304d);
+  display: grid;
+  gap: 8px;
+}
+
+.appnav-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid var(--line, #22304d);
+  border-radius: 12px;
+  background: rgba(8, 13, 26, 0.62);
+  text-decoration: none;
+  color: inherit;
+}
+
+.appnav-user[href] {
+  cursor: pointer;
+}
+
+.appnav-user[href]:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.appnav-user[hidden] {
+  display: none;
+}
+
+.appnav-avatar {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #38bdf8, #34d399);
+  color: #04121d;
+  font-size: 13px;
+  font-weight: 800;
+  overflow: hidden;
+}
+
+.appnav-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.appnav-usertext {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.appnav-usertext strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #e8eefb);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.appnav-usertext small {
+  display: block;
+  color: var(--muted, #93a4c3);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 通知铃铛由 notify.js 生成，这里只把它改造成侧栏里的一整行。 */
+
+.appnav-notify {
+  display: none;
+}
+
+.appnav-notify.is-on {
+  display: block;
+}
+
+.appnav .notify-host {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.appnav .notify-bell {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  border-color: transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted, #93a4c3);
+  font-size: 13px;
+}
+
+.appnav .notify-bell::after {
+  content: "通知";
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+}
+
+.appnav .notify-bell:hover {
+  color: var(--text, #e8eefb);
+  background: rgba(56, 189, 248, 0.09);
+}
+
+.appnav .notify-dot {
+  position: static;
+  margin-left: auto;
+  top: auto;
+  right: auto;
+}
+
+.appnav .notify-panel {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 70;
+  width: auto;
+}
+
+.appnav-login,
+.appnav-register,
+.appnav-logout {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid var(--line, #22304d);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text, #e8eefb);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.appnav-login {
+  border-color: transparent;
+  background: linear-gradient(135deg, #67e8f9, #38bdf8);
+  color: #04121d;
+  font-weight: 700;
+}
+
+.appnav-login:hover {
+  filter: brightness(1.06);
+}
+
+.appnav-register:hover,
+.appnav-logout:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.appnav-logout:hover {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.08);
+  color: #fda4af;
+}
+
+.appnav-authrow {
+  display: grid;
+  gap: 8px;
+}
+
+/* ---------- 折叠态（桌面） ---------- */
+
+html.appnav-collapsed .appnav {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+html.appnav-collapsed .appnav-brand {
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+
+html.appnav-collapsed .appnav-brandtext,
+html.appnav-collapsed .appnav-cap,
+html.appnav-collapsed .appnav-label,
+html.appnav-collapsed .appnav-usertext {
+  display: none;
+}
+
+html.appnav-collapsed .appnav-toggle {
+  margin-left: 0;
+  width: 32px;
+  height: 24px;
+}
+
+html.appnav-collapsed .appnav-toggle svg {
+  transform: rotate(180deg);
+}
+
+html.appnav-collapsed .appnav-link {
+  justify-content: center;
+  padding: 10px 0;
+}
+
+html.appnav-collapsed .appnav-count {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  margin: 0;
+}
+
+html.appnav-collapsed .appnav-user {
+  justify-content: center;
+  padding: 7px 0;
+}
+
+/* 折叠态：通知只留图标，分组之间用细线分隔 */
+
+html.appnav-collapsed .appnav-notify {
+  display: block;
+}
+
+html.appnav-collapsed .appnav-notify .notify-bell {
+  padding: 0;
+  justify-content: center;
+}
+
+html.appnav-collapsed .appnav-notify .notify-bell::after {
+  content: "";
+}
+
+html.appnav-collapsed .appnav-notify .notify-dot {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  margin: 0;
+}
+
+html.appnav-collapsed .appnav-cap {
+  height: 1px;
+  margin: 10px 10px 8px;
+  padding: 0;
+  background: var(--line, #22304d);
+  font-size: 0;
+  opacity: 1;
+}
+
+@media (min-width: 901px) {
+  html.appnav-collapsed .appnav-cap:first-child {
+    display: none;
+  }
+}
+
+html.appnav-collapsed .appnav-login,
+html.appnav-collapsed .appnav-register,
+html.appnav-collapsed .appnav-logout {
+  padding: 9px 0;
+  font-size: 0;
+  gap: 0;
+}
+
+html.appnav-collapsed .appnav-login::before,
+html.appnav-collapsed .appnav-register::before,
+html.appnav-collapsed .appnav-logout::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: var(--appnav-mini-mask) center / contain no-repeat;
+  mask: var(--appnav-mini-mask) center / contain no-repeat;
+}
+
+html.appnav-collapsed .appnav-login::before,
+html.appnav-collapsed .appnav-register::before {
+  --appnav-mini-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M14 4h5v16h-5'/%3E%3Cpath d='M10 8l4 4-4 4'/%3E%3Cpath d='M3 12h11'/%3E%3C/svg%3E");
+}
+
+html.appnav-collapsed .appnav-logout::before {
+  --appnav-mini-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M10 4H5v16h5'/%3E%3Cpath d='M14 8l-4 4 4 4'/%3E%3Cpath d='M21 12H10'/%3E%3C/svg%3E");
+}
+
+/* ---------- 移动端顶栏与抽屉 ---------- */
+
+.appnav-bar {
+  display: none;
+}
+
+.appnav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: rgba(2, 6, 16, 0.62);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+@media (max-width: 900px) {
+  body.appnav-on {
+    padding-left: 0;
+    padding-top: 56px;
+  }
+
+  .appnav {
+    width: min(288px, 86vw);
+    transform: translateX(-104%);
+    box-shadow: none;
+  }
+
+  body.appnav-open .appnav {
+    transform: none;
+    box-shadow: 24px 0 60px rgba(0, 0, 0, 0.5);
+  }
+
+  body.appnav-open .appnav-backdrop {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  html.appnav-collapsed .appnav {
+    width: min(288px, 86vw);
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  html.appnav-collapsed .appnav-brand {
+    flex-direction: row;
+    gap: 10px;
+    padding: 4px 6px 14px;
+  }
+
+  html.appnav-collapsed .appnav-brandtext,
+  html.appnav-collapsed .appnav-cap,
+  html.appnav-collapsed .appnav-label,
+  html.appnav-collapsed .appnav-usertext {
+    display: block;
+  }
+
+  html.appnav-collapsed .appnav-toggle {
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+  }
+
+  html.appnav-collapsed .appnav-link {
+    justify-content: flex-start;
+    padding: 9px 10px;
+  }
+
+  html.appnav-collapsed .appnav-count {
+    position: static;
+    margin-left: auto;
+  }
+
+  html.appnav-collapsed .appnav-notify {
+    display: block;
+  }
+
+  html.appnav-collapsed .appnav-notify .notify-bell {
+    padding: 0 10px;
+    justify-content: flex-start;
+  }
+
+  html.appnav-collapsed .appnav-notify .notify-bell::after {
+    content: "通知";
+  }
+
+  html.appnav-collapsed .appnav-notify .notify-dot {
+    position: static;
+    margin-left: auto;
+  }
+
+  html.appnav-collapsed .appnav-cap {
+    height: auto;
+    margin: 0;
+    padding: 14px 10px 6px;
+    background: none;
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    opacity: 0.7;
+  }
+
+  html.appnav-collapsed .appnav-login,
+  html.appnav-collapsed .appnav-register,
+  html.appnav-collapsed .appnav-logout {
+    font-size: 13px;
+    gap: 6px;
+    padding: 9px 12px;
+  }
+
+  html.appnav-collapsed .appnav-login::before,
+  html.appnav-collapsed .appnav-register::before,
+  html.appnav-collapsed .appnav-logout::before {
+    content: none;
+  }
+
+  .appnav-toggle {
+    display: none;
+  }
+
+  .appnav-close {
+    display: grid;
+  }
+
+  .appnav-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 48;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line, #22304d);
+    background: rgba(8, 13, 26, 0.94);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+
+  .appnav-burger {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line, #22304d);
+    border-radius: 10px;
+    background: var(--soft, #0b1324);
+    color: var(--text, #e8eefb);
+    cursor: pointer;
+  }
+
+  .appnav-burger svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .appnav-bartitle {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .appnav-barright {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .appnav-barlogin {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: linear-gradient(135deg, #67e8f9, #38bdf8);
+    color: #04121d;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .appnav-baravatar {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #38bdf8, #34d399);
+    color: #04121d;
+    font-size: 12.5px;
+    font-weight: 800;
+    text-decoration: none;
+    overflow: hidden;
+  }
+
+  .appnav-baravatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appnav,
+  .appnav-toggle svg,
+  .appnav-backdrop {
+    transition: none;
+  }
+}

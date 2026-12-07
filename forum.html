@@ -5,25 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>论坛 · 发单广场</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
     <style>
       :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
       * { box-sizing: border-box; }
       body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
       a { color: var(--accent); text-decoration: none; }
       .shell { max-width: 1040px; margin: 0 auto; padding: 26px 18px 56px; }
-      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
-      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-      .nav::-webkit-scrollbar { display: none; }
-      @media (max-width: 560px) {
-        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
-        .nav > * { flex: 0 0 auto; }
-        .nav a, .nav button { padding: 7px 10px; font-size: 12px; }
-      }
-      .nav a, .nav button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
-      .nav a.active { border-color: var(--accent); color: var(--accent); }
-      .nav a .nbadge { display: inline-flex; min-width: 17px; height: 17px; margin-left: 5px; padding: 0 5px; align-items: center; justify-content: center; border-radius: 999px; background: var(--bad); color: #2b0710; font-size: 11px; font-weight: 800; }
       .hidden { display: none !important; }
-      .who { color: var(--muted); font-size: 12px; }
       h1 { margin: 0 0 6px; font-size: 28px; }
       .lede { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
       .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 22px; }
@@ -57,24 +47,6 @@
   </head>
   <body>
     <main class="shell">
-      <div class="top">
-        <div class="nav">
-          <a href="/hall">发单广场</a>
-          <a class="active" href="/forum">论坛</a>
-          <a href="/feed">动态</a>
-          <a href="/my-orders">我的发单</a>
-          <a href="/messages">私信<span class="nbadge hidden" id="nav-unread"></span></a>
-          <span data-notify-bell></span>
-          <a href="/forum/new">发帖</a>
-        </div>
-        <div class="nav">
-          <span class="who hidden" id="who"></span>
-          <a id="nav-login" href="/login">登录</a>
-          <a id="nav-register" href="/register">注册</a>
-          <button class="hidden" id="nav-logout" type="button">退出</button>
-        </div>
-      </div>
-
       <h1>论坛</h1>
       <p class="lede">技术交流、需求讨论、闲聊灌水。公开可读，登录后可发帖、回复、点赞。</p>
 
@@ -177,49 +149,10 @@
           try {
             const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
             if (!response.ok) throw new Error("anonymous");
-            const payload = await response.json();
-            $("who").textContent = payload.user.name + " · " + payload.user.role;
-            $("who").classList.remove("hidden");
-            $("nav-logout").classList.remove("hidden");
-            $("nav-login").classList.add("hidden");
-            $("nav-register").classList.add("hidden");
-            refreshUnread();
           } catch {
-            $("who").classList.add("hidden");
-            $("nav-logout").classList.add("hidden");
-            $("nav-login").classList.remove("hidden");
-            $("nav-register").classList.remove("hidden");
-            $("nav-unread").classList.add("hidden");
+            /* 未登录：左侧导航自己会给出登录入口，这里不打断浏览 */
           }
         }
-
-        // 私信未读角标：只对已登录用户请求，失败就安静隐藏。
-        async function refreshUnread() {
-          const badge = $("nav-unread");
-          try {
-            const response = await fetch("/api/messages/unread", { headers: { accept: "application/json" } });
-            if (!response.ok) { badge.classList.add("hidden"); return; }
-            const payload = await response.json();
-            const count = Number(payload.unread || 0);
-            badge.textContent = count > 99 ? "99+" : String(count);
-            badge.classList.toggle("hidden", count <= 0);
-          } catch {
-            badge.classList.add("hidden");
-          }
-        }
-
-        $("nav-logout").addEventListener("click", async function () {
-          try {
-            await fetch("/api/auth/logout", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            });
-          } catch {
-            /* 网络失败也按登出处理：服务端会话仍可能有效，刷新后会重新判定 */
-          }
-          window.location.reload();
-        });
 
         // 搜索：250ms 防抖，避免每敲一个字都打一次接口。
         let searchTimer = null;

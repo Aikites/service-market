@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>个人主页</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
     <style>
       :root {
         --bg: #080d1a;
@@ -33,14 +35,10 @@
       a:hover { text-decoration: underline; }
       .shell { max-width: 1000px; margin: 0 auto; padding: 22px 16px 64px; }
       .hidden { display: none !important; }
-      .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-      .nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
       .nav a, .nav button {
         padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft);
         color: var(--text); font: inherit; font-size: 13px; cursor: pointer;
       }
-      .nav a.active { border-color: var(--accent); color: var(--accent); }
-      .who { color: var(--muted); font-size: 12px; }
 
       /* ── 封面与身份区 ── */
       .hero { position: relative; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 20px; background: var(--panel); overflow: hidden; }
@@ -203,23 +201,6 @@
   </head>
   <body>
     <main class="shell">
-      <div class="top">
-        <div class="nav">
-          <a href="/hall">发单广场</a>
-          <a href="/forum">论坛</a>
-          <a href="/feed">动态</a>
-          <a href="/my-orders">我的发单</a>
-          <a href="/messages">私信</a>
-          <span data-notify-bell></span>
-        </div>
-        <div class="nav">
-          <span class="who hidden" id="who"></span>
-          <a id="nav-login" href="/login">登录</a>
-          <a id="nav-register" href="/register">注册</a>
-          <button class="hidden" id="nav-logout" type="button">退出</button>
-        </div>
-      </div>
-
       <header class="hero">
         <div class="cover">
           <div class="cover-bg" id="cover-bg"></div>
@@ -648,11 +629,6 @@
               userId = me.id;
               history.replaceState(null, "", "/u/" + encodeURIComponent(me.id));
             }
-            $("who").textContent = me.name;
-            $("who").classList.remove("hidden");
-            $("nav-logout").classList.remove("hidden");
-            $("nav-login").classList.add("hidden");
-            $("nav-register").classList.add("hidden");
             if (userId === me.id && me.emailVerified !== true) {
               $("verify-text").textContent =
                 "当前邮箱 " + me.email + " 尚未验证。验证后才能用于找回密码，也能证明这个账号是你的。";
@@ -1095,10 +1071,6 @@
         for (const button of document.querySelectorAll(".tab")) {
           button.addEventListener("click", () => switchTab(button.dataset.tab));
         }
-        $("nav-logout").addEventListener("click", async () => {
-          await fetch("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-          window.location.href = "/";
-        });
 
         refreshAuth()
           .then(() => loadDresserData())

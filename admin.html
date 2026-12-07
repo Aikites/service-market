@@ -6,6 +6,9 @@
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>管理台 · 运营后台</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
+    <script src="/assets/notify.js" defer></script>
     <style>
       :root {
         --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d;
@@ -85,13 +88,6 @@
           <p class="eyebrow">ADMIN</p>
           <h1>运营管理台</h1>
           <p class="lede">账号、用户、帖子、订单的总入口。</p>
-        </div>
-        <div class="toplinks">
-          <a href="/">论坛</a>
-          <a href="/hall">发单广场</a>
-          <a href="/my-orders">我的发单</a>
-          <a href="/messages">私信</a>
-          <button class="mini" id="logout" type="button">退出登录</button>
         </div>
       </header>
 
@@ -1314,17 +1310,6 @@
           const userId = $("allow-user").value.trim();
           if (!userId) { setMessage($("allow-message"), "请填写用户 id", "error"); return; }
           setAllow(userId, true);
-        });
-
-        $("logout").addEventListener("click", async () => {
-          try {
-            await fetch("/api/auth/logout", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            });
-          } catch { /* 网络失败也当作已登出，回登录页重新判定 */ }
-          window.location.href = "/login";
         });
 
         (async function bootstrap() {

@@ -47,6 +47,7 @@ npm run seed -- --yes --data-dir ./demo-data   # 写到指定目录，不动 dat
 
 v26 起：发单与接单要求实名通过（`/api/auth/realname` 提交、管理员审核），单子与帖子都支持转发计数（`docs/share.md`）。
 v27 起：每个账号有平台式公开主页，可自选主题、上传背景图与头像、调模糊/遮罩/对齐、写签名（`docs/profile.md`）。
+v28 起：全站统一左侧导航，功能入口一份维护（`assets/nav.js`，说明见 `docs/nav.md`），桌面可折成图标条，手机为抽屉。
 
 旧竞标评审接口仍保留：`/api/bids`、`/api/bid-result`、`/api/budget`，页面不再作为主入口；因含预算策略与评标结果，现已仅管理员可读（匿名 401、普通用户 403）。
 

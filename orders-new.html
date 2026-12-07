@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>发布订单 · 抢单大厅</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
+    <script src="/assets/notify.js" defer></script>
     <style>
       :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --bad:#fb7185; --good:#34d399; --radius:16px; }
       * { box-sizing:border-box; }
@@ -12,12 +15,6 @@
       .shell { max-width:760px; margin:0 auto; padding:28px 20px 56px; }
       h1 { margin:0 0 6px; font-size:30px; }
       .muted { color:var(--muted); font-size:13px; }
-      .nav { display:flex; gap:10px; flex-wrap:wrap; margin:18px 0 22px; }
-      .nav::-webkit-scrollbar { display: none; }
-      @media (max-width: 560px) {
-        .nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
-        .nav > * { flex: 0 0 auto; }
-      }
       a { color:var(--accent); text-decoration:none; }
       .button { display:inline-flex; padding:9px 13px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); text-decoration:none; font-size:13px; cursor:pointer; }
       .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
@@ -45,16 +42,11 @@
       <h1>发布订单</h1>
       <p class="muted">一口价，服务商先到先得。预算不设上限，最少 ¥0.01。</p>
       <p class="gate hidden" id="realname-gate"></p>
-      <nav class="nav">
-        <a class="button" href="/hall">发单广场</a>
-        <a class="button" href="/my-orders">我的发单</a>
-        <a class="button" href="/messages">私信</a>
-        <a class="button" href="/forum">论坛</a>
-      </nav>
 
       <style>
         .gate { padding: 10px 12px; border: 1px dashed rgba(251, 191, 36, 0.45); border-radius: 10px; background: rgba(251, 191, 36, 0.07); color: #fbbf24; font-size: 13px; }
         .gate a { color: #fbbf24; text-decoration: underline; }
+        .hidden { display: none !important; }
       </style>
 
       <section class="panel">

@@ -629,7 +629,12 @@ async function handle(req, res) {
 
     // 共享脚本：只放行白名单里的文件，不开放目录浏览，也不做路径拼接。
     if (pathname.startsWith('/assets/')) {
-      const ASSETS = { 'notify.js': 'assets/notify.js', 'share.js': 'assets/share.js' };
+      const ASSETS = {
+        'notify.js': 'assets/notify.js',
+        'share.js': 'assets/share.js',
+        'nav.js': 'assets/nav.js',
+        'nav.css': 'assets/nav.css',
+      };
       const name = pathname.slice('/assets/'.length);
       if (!Object.prototype.hasOwnProperty.call(ASSETS, name)) {
         return sendJson(res, 404, { ok: false, error: '资源不存在' }, method);
