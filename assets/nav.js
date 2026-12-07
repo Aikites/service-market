@@ -81,10 +81,10 @@
   }
 
   // 当前页 → 菜单 key。订单详情、他人主页等「不属于任何入口」的页面不高亮，避免误导。
+  // 注意：站点根路径 "/" 服务的是论坛首页（T-005 起），发单广场在 /hall。
   function activeKey(user) {
-    if (pathname === "/" || pathname === "/index.html" || pathname === "/hall" || pathname === "/hall.html") {
-      return "hall";
-    }
+    if (pathname === "/" || pathname === "/forum.html") return "forum";
+    if (pathname === "/index.html" || pathname === "/hall" || pathname === "/hall.html") return "hall";
     if (pathname === "/orders/new" || pathname === "/orders/new.html") return "new";
     if (pathname === "/my-orders" || pathname === "/my-orders.html") return "mine";
     if (pathname.indexOf("/forum/new") === 0) return "post";
