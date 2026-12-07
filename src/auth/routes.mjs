@@ -26,6 +26,7 @@ import {
 } from './session.mjs';
 import { realnameView, submitRealname } from './realname.mjs';
 import { createRateLimiter } from '../messages/ratelimit.mjs';
+import { currentLegalVersions } from '../legal.mjs';
 import { mutateStore, readStore } from './store.mjs';
 import { TOKEN_PURPOSE, consumeEmailToken, createEmailToken, verifyEmailToken } from './tokens.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
@@ -197,6 +198,14 @@ async function handleRegister(req, res) {
   const passwordProblem = checkPasswordPolicy(password, email);
   if (passwordProblem) return sendError(res, 400, passwordProblem);
 
+  // 协议同意：注册页会带 acceptTerms: true；显式拒绝直接拦下，避免「不同意也注册成功」。
+  // 老客户端/脚本不带这个字段时按历史行为放行，但不会写同意记录，便于日后区分。
+  if (body.acceptTerms === false) {
+    return sendError(res, 400, '请先阅读并同意《用户协议》和《隐私政策》');
+  }
+  const acceptedTerms = body.acceptTerms === true;
+  const legal = currentLegalVersions();
+
   // 首次注册时兜底引导管理员（幂等；未配置环境变量时直接返回 null）。
   await ensureAdminUser();
 
@@ -229,6 +238,12 @@ async function handleRegister(req, res) {
         // 注册/登录 IP 用于 §2.3 团伙识别（同 IP 交叉互评报警），只在服务端留存。
         lastIp: ip || null,
         lastSeenAt: now,
+        // 协议同意留痕：版本号 + 时间 + 当时的 IP，用来证明「他同意的是哪一版」。
+        // 未带 acceptTerms 的历史路径为 null，不影响老账号与测试脚本。
+        termsVersion: acceptedTerms ? legal.termsVersion : null,
+        privacyVersion: acceptedTerms ? legal.privacyVersion : null,
+        termsAcceptedAt: acceptedTerms ? now : null,
+        termsAcceptedIp: acceptedTerms ? (ip || null) : null,
       };
       data.users.push(user);
       return user;

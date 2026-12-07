@@ -86,4 +86,42 @@ describe('注册接口', () => {
     expect(payload.ok).toBe(false);
     expect(server.readData().users.length).toBe(before);
   });
+
+  it('同意协议注册时落库协议版本与同意时间', async () => {
+    const email = nextEmail('terms');
+    const { response } = await registerUser(server.base, {
+      email,
+      name: '同意协议用户',
+      body: { acceptTerms: true },
+    });
+
+    expect(response.status).toBe(201);
+    const stored = server.readData().users.find((user) => user.email === email);
+    expect(stored.termsVersion).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(stored.privacyVersion).toBe(stored.termsVersion);
+    expect(Number.isNaN(Date.parse(stored.termsAcceptedAt))).toBe(false);
+  });
+
+  it('显式拒绝协议返回 400，且不创建用户', async () => {
+    const before = server.readData().users.length;
+    const email = nextEmail('nolegal');
+    const { response, payload } = await registerUser(server.base, {
+      email,
+      body: { acceptTerms: false },
+    });
+
+    expect(response.status).toBe(400);
+    expect(payload.error).toContain('用户协议');
+    expect(server.readData().users.length).toBe(before);
+  });
+
+  it('未带 acceptTerms 的历史调用仍可注册，但不写同意记录', async () => {
+    const email = nextEmail('legacy');
+    const { response } = await registerUser(server.base, { email });
+
+    expect(response.status).toBe(201);
+    const stored = server.readData().users.find((user) => user.email === email);
+    expect(stored.termsVersion).toBeNull();
+    expect(stored.termsAcceptedAt).toBeNull();
+  });
 });

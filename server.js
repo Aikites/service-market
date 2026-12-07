@@ -545,6 +545,15 @@ async function handle(req, res) {
       return sendFile(res, 'register.html', method);
     }
 
+    // 法律文本：静态页，无需登录，任何入口都能打开。
+    if (pathname === '/terms' || pathname === '/terms.html') {
+      return sendFile(res, 'terms.html', method);
+    }
+
+    if (pathname === '/privacy' || pathname === '/privacy.html') {
+      return sendFile(res, 'privacy.html', method);
+    }
+
     // T-003 论坛页面：静态壳，slug/id 由前端从 location.pathname 读取。
     if (pathname === '/forum' || pathname === '/forum.html') {
       return sendFile(res, 'forum.html', method);
@@ -634,6 +643,7 @@ async function handle(req, res) {
         'share.js': 'assets/share.js',
         'nav.js': 'assets/nav.js',
         'nav.css': 'assets/nav.css',
+        'legal.css': 'assets/legal.css',
       };
       const name = pathname.slice('/assets/'.length);
       if (!Object.prototype.hasOwnProperty.call(ASSETS, name)) {

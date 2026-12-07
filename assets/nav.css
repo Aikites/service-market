@@ -435,6 +435,31 @@ body.appnav-on {
   gap: 8px;
 }
 
+/* 协议入口：放侧栏最底部，任何页面都能点到，不占主菜单位置。 */
+.appnav-legal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 0;
+  color: var(--muted, #93a4c3);
+  font-size: 11px;
+}
+
+.appnav-legal a {
+  color: var(--muted, #93a4c3);
+  text-decoration: none;
+}
+
+.appnav-legal a:hover {
+  color: var(--text, #e8eefb);
+  text-decoration: underline;
+}
+
+.appnav-legal span {
+  opacity: 0.5;
+}
+
 /* ---------- 折叠态（桌面） ---------- */
 
 html.appnav-collapsed .appnav {
@@ -451,7 +476,8 @@ html.appnav-collapsed .appnav-brand {
 html.appnav-collapsed .appnav-brandtext,
 html.appnav-collapsed .appnav-cap,
 html.appnav-collapsed .appnav-label,
-html.appnav-collapsed .appnav-usertext {
+html.appnav-collapsed .appnav-usertext,
+html.appnav-collapsed .appnav-legal {
   display: none;
 }
 
@@ -602,6 +628,10 @@ html.appnav-collapsed .appnav-logout::before {
   html.appnav-collapsed .appnav-label,
   html.appnav-collapsed .appnav-usertext {
     display: block;
+  }
+
+  html.appnav-collapsed .appnav-legal {
+    display: flex;
   }
 
   html.appnav-collapsed .appnav-toggle {

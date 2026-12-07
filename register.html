@@ -36,6 +36,13 @@
       }
       input:focus { outline: 2px solid rgba(56, 189, 248, 0.45); outline-offset: 1px; }
       .hint { margin: -6px 0 0; color: var(--muted); font-size: 11px; }
+      .agree {
+        grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px;
+        margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.6; cursor: pointer;
+      }
+      .agree input { width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+      .agree a { color: var(--accent); text-decoration: none; }
+      .agree a:hover { text-decoration: underline; }
       button {
         margin-top: 4px; padding: 11px 16px; border: 0; border-radius: 10px; cursor: pointer;
         color: #04121d; background: linear-gradient(135deg, #67e8f9, #38bdf8); font: inherit; font-weight: 700;
@@ -52,9 +59,9 @@
     <main class="shell">
       <a class="back" href="/hall">← 返回发单广场</a>
       <section class="card">
-        <p class="eyebrow">T-002 · 新账号</p>
+        <p class="eyebrow">ACCOUNT · 新账号</p>
         <h1>注册</h1>
-        <p class="lede">注册后自动登录；账号只用于需求方/运营页面，不影响 Agent 投标。</p>
+        <p class="lede">注册后自动登录。发单与接单需先完成实名认证，浏览、私信和论坛不受限。</p>
 
         <form id="register-form" novalidate>
           <label>
@@ -71,7 +78,11 @@
             <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required />
           </label>
           <p class="hint">8–72 位，不能是纯数字或常见弱口令。</p>
-          <button id="submit" type="submit">注册并登录</button>
+          <label class="agree">
+            <input id="agree" name="agree" type="checkbox" required />
+            <span>我已阅读并同意 <a href="/terms" target="_blank" rel="noopener">《用户协议》</a> 和 <a href="/privacy" target="_blank" rel="noopener">《隐私政策》</a>，并同意按其中说明处理我的信息。</span>
+          </label>
+          <button id="submit" type="submit" disabled>注册并登录</button>
         </form>
 
         <p class="message" id="message" role="status" aria-live="polite"></p>
@@ -84,15 +95,27 @@
         const form = document.getElementById("register-form");
         const message = document.getElementById("message");
         const submit = document.getElementById("submit");
+        const agree = document.getElementById("agree");
 
         function setMessage(text, kind) {
           message.textContent = text;
           message.dataset.kind = kind || "";
         }
 
+        // 未勾选同意时按钮一直禁用：避免先填完再被服务端 400 打回。
+        function syncAgree() {
+          submit.disabled = !agree.checked;
+        }
+        agree.addEventListener("change", syncAgree);
+        syncAgree();
+
         form.addEventListener("submit", async function (event) {
           event.preventDefault();
           setMessage("", "");
+          if (!agree.checked) {
+            setMessage("请先阅读并同意《用户协议》和《隐私政策》", "error");
+            return;
+          }
           submit.disabled = true;
           try {
             const response = await fetch("/api/auth/register", {
@@ -102,6 +125,7 @@
                 name: document.getElementById("name").value.trim(),
                 email: document.getElementById("email").value.trim(),
                 password: document.getElementById("password").value,
+                acceptTerms: true,
               }),
             });
             const payload = await response.json().catch(function () {
@@ -121,7 +145,7 @@
           } catch (error) {
             setMessage("网络异常，请稍后重试。", "error");
           } finally {
-            submit.disabled = false;
+            syncAgree();
           }
         });
       })();

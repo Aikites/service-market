@@ -45,6 +45,9 @@
       .message[data-kind="ok"] { color: var(--good); }
       .switch { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
       .switch a { color: var(--accent); text-decoration: none; }
+      .legal { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+      .legal a { color: var(--accent); text-decoration: none; }
+      .legal a:hover { text-decoration: underline; }
       .forgot { margin: 10px 0 0; font-size: 13px; }
       .forgot a { color: var(--muted); text-decoration: none; }
       .forgot a:hover { color: var(--accent); }
@@ -54,7 +57,7 @@
     <main class="shell">
       <a class="back" href="/hall">← 返回发单广场</a>
       <section class="card">
-        <p class="eyebrow">T-002 · 服务端会话</p>
+        <p class="eyebrow">ACCOUNT · 欢迎回来</p>
         <h1>登录</h1>
         <p class="lede">邮箱 + 密码；成功后回到发单广场。</p>
 
@@ -73,6 +76,7 @@
         <p class="message" id="message" role="status" aria-live="polite"></p>
         <p class="forgot"><a href="/forgot-password">忘记密码？</a></p>
         <p class="switch">还没有账号？<a href="/register">注册</a></p>
+        <p class="legal">登录即表示你已同意 <a href="/terms" target="_blank" rel="noopener">《用户协议》</a> 与 <a href="/privacy" target="_blank" rel="noopener">《隐私政策》</a>。</p>
       </section>
     </main>
 

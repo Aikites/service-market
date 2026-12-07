@@ -221,7 +221,9 @@ async function main() {
       const pages = [
         '/', '/hall', '/forum', '/forum/new', '/orders', '/orders/new', '/my-orders',
         '/messages', '/profile', '/login', '/register', '/forgot-password', '/feed',
+        '/terms', '/privacy',
         '/assets/share.js', '/assets/notify.js', '/assets/nav.js', '/assets/nav.css',
+        '/assets/legal.css',
       ];
       const bad = [];
       for (const page of pages) {
@@ -230,6 +232,25 @@ async function main() {
       }
       expect(bad.length === 0, bad.join(', '));
       return `${pages.length} 个页面`;
+    });
+
+    await check('用户协议 / 隐私政策可访问，注册页有同意勾选', async () => {
+      const terms = await api.getRaw('/terms');
+      const privacy = await api.getRaw('/privacy');
+      expect(terms.status === 200, `用户协议 ${terms.status}`);
+      expect(privacy.status === 200, `隐私政策 ${privacy.status}`);
+
+      const t = await terms.text();
+      const p = await privacy.text();
+      expect(t.includes('用户协议') && t.includes('生效日期'), '用户协议正文缺版本或标题');
+      expect(p.includes('隐私政策') && p.includes('保存期限'), '隐私政策正文缺版本或章节');
+
+      // 注册页必须能勾选同意，并且真的把 acceptTerms 发给后端。
+      const reg = await (await api.getRaw('/register')).text();
+      expect(reg.includes('id="agree"'), '注册页没有同意勾选');
+      expect(reg.includes('href="/terms"') && reg.includes('href="/privacy"'), '注册页没链到两份文本');
+      expect(reg.includes('acceptTerms'), '注册页没有提交同意标记');
+      return '两份文本 + 勾选齐全';
     });
 
     await check('静态资源与源码不泄露', async () => {

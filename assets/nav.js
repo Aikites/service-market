@@ -162,6 +162,11 @@
     "</span>" +
     "</a>" +
     '<div class="appnav-authrow" id="appnav-authrow"></div>' +
+    '<div class="appnav-legal">' +
+    '<a href="/terms">用户协议</a>' +
+    '<span aria-hidden="true">·</span>' +
+    '<a href="/privacy">隐私政策</a>' +
+    "</div>" +
     "</div>";
 
   var bar = document.createElement("div");

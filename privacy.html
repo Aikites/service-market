@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="发单广场隐私政策：收集哪些信息、为什么收集、保存多久、如何保护，以及你的查阅、更正、删除与注销权利。" />
+    <title>隐私政策 · 发单广场</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <link rel="stylesheet" href="/assets/legal.css" />
+    <script src="/assets/nav.js" defer></script>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <main class="legal-shell">
+      <header class="legal-hero">
+        <p class="legal-eyebrow">LEGAL · 隐私政策</p>
+        <h1>发单广场隐私政策</h1>
+        <p class="legal-meta">
+          版本 v1.0 · 生效日期 2026 年 12 月 8 日 ·
+          <a href="/terms">用户协议</a> ·
+          <a href="/hall">回到发单广场</a>
+        </p>
+      </header>
+
+      <div class="legal-layout">
+        <nav class="legal-toc" aria-label="目录">
+          <strong>目录</strong>
+          <ol>
+            <li><a href="#p1">我们是谁</a></li>
+            <li><a href="#p2">收集哪些信息</a></li>
+            <li><a href="#p3">为什么收集</a></li>
+            <li><a href="#p4">敏感个人信息</a></li>
+            <li><a href="#p5">Cookie 与本地存储</a></li>
+            <li><a href="#p6">共享与委托处理</a></li>
+            <li><a href="#p7">保存期限</a></li>
+            <li><a href="#p8">如何保护</a></li>
+            <li><a href="#p9">你的权利</a></li>
+            <li><a href="#p10">未成年人</a></li>
+            <li><a href="#p11">政策更新</a></li>
+            <li><a href="#p12">联系我们</a></li>
+          </ol>
+        </nav>
+
+        <article class="legal-doc">
+          <h2 id="p1">一、我们是谁</h2>
+          <p>
+            本平台「发单广场」由站点运营者（以下简称「我们」）运营，是个人信息处理者。
+            本政策说明我们在你注册、发单、接单、私信、发帖、维护个人主页等过程中，
+            收集哪些个人信息、为什么收集、保存多久、如何保护，以及你有哪些权利。
+          </p>
+          <p>本政策是《<a href="/terms">用户协议</a>》的组成部分。</p>
+
+          <h2 id="p2">二、我们收集哪些信息</h2>
+          <h3>1. 注册与账号</h3>
+          <ul>
+            <li>邮箱地址、称呼（昵称）、密码。密码以 scrypt 加盐哈希保存，我们无法还原你的明文密码。</li>
+            <li>注册时间、最近活跃时间、注册与登录时使用的 IP 地址（用于安全风控与异常登录识别）。</li>
+          </ul>
+          <h3>2. 实名认证（发单、接单前必须完成）</h3>
+          <ul>
+            <li>真实姓名、18 位居民身份证号。</li>
+            <li>身份证号<strong>只保存前 3 位、后 4 位</strong>（如 <code>110***********9113</code>）与一个不可逆的 HMAC 指纹，用于校验「同一证件不能绑定多个账号」。完整号码在提交校验后不留存。</li>
+            <li>提交时间、审核结果、审核备注。</li>
+          </ul>
+          <h3>3. 使用过程中产生的内容</h3>
+          <ul>
+            <li>你发布的订单（标题、描述、地点、价格、时间、分类）、帖子、回复、私信、评价、举报内容。</li>
+            <li>你上传的图片。文件本体存放在服务器，索引中记录文件名、上传者、大小与时间。</li>
+            <li>订单状态流转记录（谁接单、何时开始、何时完成、服务凭证）。</li>
+          </ul>
+          <h3>4. 安全与运行</h3>
+          <ul>
+            <li>登录会话。服务端只保存会话令牌的哈希与过期时间，原始令牌仅存在于你的浏览器 Cookie 中。</li>
+            <li>必要的服务端运行日志（接口错误、限流记录等），用于排障与防滥用。</li>
+          </ul>
+
+          <h2 id="p3">三、为什么收集，依据是什么</h2>
+          <ul>
+            <li><strong>提供核心服务</strong>（账号、发单、接单、私信、论坛、主页、评价）：属于履行你与我们之间的服务协议所必需。</li>
+            <li><strong>实名认证与内容治理</strong>：落实网络实名制与平台内容管理义务，属于履行法定义务；同时用于防止冒用身份、一证多号、刷单与欺诈。</li>
+            <li><strong>安全与风控</strong>：识别异常登录、批量注册、刷接口等行为，属于我们的正当利益，且以不影响你的基本权益为限。</li>
+            <li><strong>验证与通知邮件</strong>：向你注册的邮箱发送验证链接、订单与私信通知。</li>
+            <li><strong>敏感个人信息处理</strong>（身份证号）：基于你的<strong>单独同意</strong>，仅用于实名认证，不用于其他目的。</li>
+          </ul>
+          <p>我们<strong>不</strong>做用户画像、不做定向广告、不将你的个人信息用于训练模型，也不会把这些信息卖给任何第三方。</p>
+
+          <h2 id="p4">四、敏感个人信息的特别说明</h2>
+          <div class="legal-note">
+            <p>
+              身份证号属于敏感个人信息。你在实名认证页面提交即表示已阅读本政策并<strong>单独同意</strong>我们按上述方式处理。
+              我们只保留掩码与不可逆指纹，任何人（包括运营者）都无法从数据库中还原完整号码。
+            </p>
+          </div>
+          <ul>
+            <li>真实姓名以明文形式保存于实名记录中，仅管理员在审核与纠纷处理时可查看；公开主页只显示「已实名」，不展示姓名与证件信息。</li>
+            <li>你可以拒绝实名认证，此时仍可浏览、私信与参与论坛，但无法发单或接单。</li>
+            <li>如需撤回同意，可申请删除实名信息；删除后发单与接单功能会同步关闭。</li>
+          </ul>
+
+          <h2 id="p5">五、Cookie 与本地存储</h2>
+          <ul>
+            <li><code>sm_session</code>：登录会话 Cookie，<code>HttpOnly</code>、<code>SameSite=Lax</code>，有效期 7 天。没有它无法保持登录。</li>
+            <li>浏览器本地存储中的侧栏折叠状态（<code>appnav.collapsed</code>）：只存在你的设备上，用于记住界面偏好，不会上传。</li>
+            <li>本平台不使用广告、统计或第三方跟踪 Cookie，页面不加载任何第三方脚本、字体或图片资源。</li>
+          </ul>
+
+          <h2 id="p6">六、共享与委托处理</h2>
+          <p>我们不会出售、出租你的个人信息。仅在以下必要范围内共享或委托处理：</p>
+          <ul>
+            <li><strong>邮件服务商</strong>（QQ 邮箱 SMTP）：为发送验证与通知邮件，会向其传输收件邮箱与邮件正文（含验证链接）。</li>
+            <li><strong>云主机服务商</strong>：服务器与数据存储由其承载，我们通过操作系统权限与文件权限限制访问。</li>
+            <li><strong>你主动公开的内容</strong>：主页、帖子、订单摘要、评价等按产品功能对其他用户可见；匿名访客也能看到你选择公开的部分。</li>
+            <li><strong>依法配合</strong>：根据法律法规、司法或行政机关的合法要求提供必要信息。</li>
+          </ul>
+
+          <h2 id="p7">七、保存期限</h2>
+          <ul>
+            <li><strong>登录会话</strong>：7 天后自动过期，过期后不可再用。</li>
+            <li><strong>邮箱验证令牌</strong>：一次性使用，过期或使用后立即失效。</li>
+            <li><strong>转发记录</strong>：按 90 天或 2 万条上限滚动清理。</li>
+            <li><strong>上传图片</strong>：内容删除后立即回收文件；未被任何内容引用的孤立图片在 24 小时宽限期后自动清理。</li>
+            <li><strong>账号与业务数据</strong>：账号存续期间保存。你注销账号后，我们会在 30 天内删除或匿名化处理，法律法规要求保留的除外。</li>
+            <li><strong>备份</strong>：每日生成一份数据备份，仅保留最近 14 份（约两周），用于故障恢复；过期备份自动删除。</li>
+            <li><strong>运行日志</strong>：用于排障与安全审计，我们会按容量与时间定期清理，不用于用户画像。</li>
+          </ul>
+
+          <h2 id="p8">八、我们如何保护</h2>
+          <ul>
+            <li>密码使用 scrypt（N=16384, r=8, p=1）加盐哈希；会话令牌只保存哈希；实名证件号只保存掩码与 HMAC 指纹。</li>
+            <li>数据文件权限为 <code>0600</code>、数据目录为 <code>0700</code>，仅运行服务的系统账号可读写。</li>
+            <li>接口做同源校验（CSRF 防护）、登录与注册限流、发帖限频、上传类型与大小校验，并剥离图片 EXIF 信息。</li>
+            <li>页面设置内容安全策略（CSP），只允许加载本站资源；响应带 <code>nosniff</code>、<code>SAMEORIGIN</code> 等安全头。</li>
+          </ul>
+          <div class="legal-note legal-warn">
+            <p>
+              <strong>传输加密现状：</strong>本平台目前以 HTTP 提供服务，尚未启用 HTTPS。
+              这意味着你的登录凭据与页面内容在传输过程中未加密，存在被中间人窃听的风险。
+              我们建议不要在公共 Wi-Fi 等不可信网络下登录；启用 HTTPS 后我们会更新本政策。
+            </p>
+          </div>
+          <p>
+            若不幸发生个人信息泄露、篡改或丢失，我们会按法律要求及时采取补救措施，
+            并以站内通知等方式告知受影响的用户，必要时向主管部门报告。
+          </p>
+
+          <h2 id="p9">九、你的权利</h2>
+          <ul>
+            <li><strong>查阅与复制</strong>：你的主页、我的发单、私信、评价均可在页面自助查看；需要其他副本可向我们申请。</li>
+            <li><strong>更正</strong>：称呼可在个人主页修改；邮箱或实名信息填写有误，可通过申诉更正。</li>
+            <li><strong>删除</strong>：可自行删除帖子、订单与图片；评价可由我们核实后作废。</li>
+            <li><strong>撤回同意</strong>：可撤回实名认证的单独同意，或注销账号；撤回不影响撤回前已进行的处理。</li>
+            <li><strong>注销账号</strong>：通过第十二条方式申请，我们核验身份后办理。</li>
+            <li><strong>投诉</strong>：对我们的处理有异议，可通过举报入口或私信管理员提出；我们通常在 3 个工作日内答复。你也有权向网信、市场监管等主管部门投诉。</li>
+          </ul>
+
+          <h2 id="p10">十、未成年人</h2>
+          <p>
+            本平台面向年满 18 周岁的用户。实名认证会校验年龄，未满 18 周岁无法完成认证、无法发单或接单。
+            若我们发现存在未成年人注册或使用，会删除相关账号与信息。监护人发现此类情况，可通过第十二条方式联系我们。
+          </p>
+
+          <h2 id="p11">十一、政策更新</h2>
+          <ul>
+            <li>本政策可能随功能或法规变化更新，新版本在本页公布并标注版本号与生效日期。</li>
+            <li>涉及处理目的、信息类型或你的权利的重大变更，我们会通过站内通知等显著方式提示，必要时重新取得你的同意。</li>
+          </ul>
+
+          <h2 id="p12">十二、联系我们</h2>
+          <ul>
+            <li>站内私信管理员账号（登录后在「私信」搜索「管理员」发起会话）；</li>
+            <li>通过订单详情页或帖子页的「举报」入口提交，注明「个人信息权利请求」及具体诉求。</li>
+          </ul>
+          <p>为保障安全，我们可能需要核验你的身份后再办理；核验信息仅用于本次请求。</p>
+
+          <div class="legal-note legal-warn">
+            <p>
+              本政策依据当前实际实现（无支付、无广告、无第三方统计、实名仅存掩码）撰写，
+              不构成法律意见。正式对外运营前，建议由执业律师结合运营主体信息复核，
+              并在启用 HTTPS、接入支付或增加第三方服务时同步更新。
+            </p>
+          </div>
+
+          <div class="legal-foot">
+            继续查看：<a href="/terms">用户协议</a> · <a href="/register">注册</a> · <a href="/hall">发单广场</a>
+          </div>
+        </article>
+      </div>
+    </main>
+  </body>
+</html>
