@@ -52,7 +52,7 @@ SMTP_FROM=1744590013@qq.com
 SMTP_HELO=smtp.qq.com
 ```
 
-`SMTP_PASS` **不是 QQ 登录密码**，是授权码；写错的表现是认证返回 `535`。发件地址必须与 `SMTP_USER` 一致，否则 QQ 拒收。
+`SMTP_PASS` **不是 QQ 登录密码**，是授权码；写错的表现是认证返回 `535`。发件地址必须与 `SMTP_USER` 一致，否则 QQ 拒收。授权码怎么生成（含手机端路径与常见卡点）见 [`docs/qq-smtp.md`](./qq-smtp.md)。
 
 上线前自检（两条都跑）：
 
@@ -100,6 +100,22 @@ SITE_ORIGIN=http://175.24.207.162:9022
 ```
 
 启动日志出现 `[mail] 未设置 SITE_ORIGIN` 就是在提醒这一项没配。
+
+线上已设成 `http://175.24.207.162:9022`（2026-12-07）。实测伪造 `Host: evil.example.com` 请求找回密码，
+邮件里的链接仍是 `http://175.24.207.162:9022/reset-password?token=…`。有域名和证书后改成 `https://…` 并把 `COOKIE_SECURE` 一起过一遍。
+
+### 2.3.1 环境变量只维护一份：`~/site.env`
+
+线上 `start-site.sh`、`run-site.sh`、`watchdog.sh` 都 `source ~/site.env`，变量只写在这一处（权限 600）。
+
+之前三个脚本各写一遍，`watchdog.sh` 少带 `AUTH_DATA_FILE`——一旦 watchdog 在半夜接管，站点会用默认路径
+去读 auth.json，表现为「账号全没了」。现在改完 `site.env` 执行 `bash ~/run-site.sh` 即可；watchdog 拉起时也带同一份配置。
+
+### 2.3.2 历史账号的 `status` 字段
+
+`status` 是后加的字段，早期账号没有。`forgot-password` 只认 `status === 'ACTIVE'`，缺字段的账号会被静默跳过
+（接口 200、邮件不来）。代码已改成「缺省按 ACTIVE 处理」，线上数据也于 2026-12-07 补齐（备份在 `~/auth-backup-*.json`）。
+以后再遇到「某类账号收不到信」，先查这条。
 
 ### 2.4 COOKIE_SECURE —— 只在反代不转发协议时手动开
 

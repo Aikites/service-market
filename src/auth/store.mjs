@@ -59,6 +59,10 @@ function normalizeStore(raw) {
         )
         .map((user) => ({
           ...user,
+          // status 是后加的字段，早期账号没有。缺省按 ACTIVE 处理：
+          // 否则 forgot-password（只认 ACTIVE）会把这些老账号静默跳过，
+          // 表现是「点了找回密码、接口 200、邮件永远不来」。封禁写的是 BANNED，不受影响。
+          status: typeof user.status === 'string' && user.status ? user.status : 'ACTIVE',
           emailVerified: user.emailVerified === true,
           emailVerifiedAt: typeof user.emailVerifiedAt === 'string' ? user.emailVerifiedAt : null,
         }))
