@@ -87,15 +87,27 @@ describe('订单附图与服务凭证', () => {
     const claim = await postJson(server.base, `/api/orders/${orderId}/claim`, {}, provider.cookie);
     expect(claim.status).toBe(200);
 
-    const proof = await postJson(server.base, `/api/orders/${orderId}/proofs`, { images: [image] }, provider.cookie);
+    // 凭证必须是接单人自己上传的图：引用发单方的图现在会被拒（归属校验）。
+    const proofImage = await upload(server.base, provider.cookie);
+    const proof = await postJson(
+      server.base,
+      `/api/orders/${orderId}/proofs`,
+      { images: [proofImage] },
+      provider.cookie
+    );
     const proofBody = await proof.json();
     expect(proof.status, JSON.stringify(proofBody)).toBe(200);
     expect(proofBody.order.proofs).toHaveLength(1);
-    expect(proofBody.order.proofs[0].url).toBe(image);
+    expect(proofBody.order.proofs[0].url).toBe(proofImage);
     expect(proofBody.order.proofs[0].byName).toBe('修灯接单人');
     expect(proofBody.order.proofs[0].at).toBeTruthy();
 
-    const duplicate = await postJson(server.base, `/api/orders/${orderId}/proofs`, { images: [image] }, provider.cookie);
+    const duplicate = await postJson(
+      server.base,
+      `/api/orders/${orderId}/proofs`,
+      { images: [proofImage] },
+      provider.cookie
+    );
     expect(duplicate.status).toBe(409);
 
     // 4 张上限：再造 4 张不同图，一次提交 5 张应 400。
@@ -109,11 +121,23 @@ describe('订单附图与服务凭证', () => {
     );
     expect(overLimit.status).toBe(400);
 
-    // 详情对访客也返回凭证，但不额外暴露上传者 id。
+    // 凭证是门口/室内照片，只给发单方、接单人与管理员看；
+    // 匿名与无关用户只能看到张数，拿不到 URL。
     const detail = await (await getJson(server.base, `/api/orders/${orderId}`)).json();
     expect(detail.order.images).toEqual([image]);
-    expect(detail.order.proofs).toHaveLength(1);
-    expect(detail.order.proofs[0].by).toBeNull();
+    expect(detail.order.proofs).toHaveLength(0);
+    expect(detail.order.proofCount).toBe(1);
+
+    const asStranger = await (await getJson(server.base, `/api/orders/${orderId}`, stranger.cookie)).json();
+    expect(asStranger.order.proofs).toHaveLength(0);
+    expect(asStranger.order.proofCount).toBe(1);
+
+    const asBuyer = await (await getJson(server.base, `/api/orders/${orderId}`, buyer.cookie)).json();
+    expect(asBuyer.order.proofs).toHaveLength(1);
+    expect(asBuyer.order.proofs[0].url).toBe(proofImage);
+
+    const asProvider = await (await getJson(server.base, `/api/orders/${orderId}`, provider.cookie)).json();
+    expect(asProvider.order.proofs[0].by).toBe(provider.payload.user.id);
 
     // 完成之后不能再补凭证。
     await postJson(server.base, `/api/orders/${orderId}/start`, {}, provider.cookie);

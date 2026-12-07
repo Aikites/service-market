@@ -119,6 +119,13 @@ function publicOrder(order, users, { viewerId = null } = {}) {
   // 老订单没有 category 字段，按标题+描述推断，保证列表里每条都能落进某个分类。
   const category = order.category || inferCategory(order.title, order.description, order.location);
   const anonymous = !viewerId;
+  const allProofs = Array.isArray(order.proofs) ? order.proofs : [];
+  // 服务凭证往往是门口、门牌、室内照片，不该出现在公开订单页上。
+  // 只给发单方、接单人和管理员看；其他人只能看到张数（前端据此提示"仅双方可见"）。
+  const viewer = viewerId ? users.get(viewerId) : null;
+  const canSeeProofs =
+    !anonymous &&
+    (viewerId === order.buyerId || viewerId === order.providerId || (viewer && viewer.role === 'ADMIN'));
   return {
     id: order.id,
     // 前端不要自己再推状态，直接看这两个字段。
@@ -134,17 +141,19 @@ function publicOrder(order, users, { viewerId = null } = {}) {
     title: order.title,
     description: order.description,
     location: order.location,
-    // 发单附图与服务凭证：URL 本身是随机的 /uploads/ 路径，匿名访客也能看图，
-    // 但不额外暴露上传者 id（凭证里的 by 已脱敏成昵称）。
+    // 发单附图公开（接单人要靠它判断能不能接）；服务凭证只给当事人与管理员。
     images: Array.isArray(order.images) ? order.images : [],
-    proofs: (Array.isArray(order.proofs) ? order.proofs : []).map((proof) => ({
-      // 老数据没有 id，按 url 删；新数据带 id，前端展示也更稳。
-      id: proof.id || null,
-      url: proof.url,
-      by: anonymous ? null : proof.by || null,
-      byName: displayName(users, proof.by),
-      at: proof.at || null,
-    })),
+    proofCount: allProofs.length,
+    proofs: canSeeProofs
+      ? allProofs.map((proof) => ({
+          // 老数据没有 id，按 url 删；新数据带 id，前端展示也更稳。
+          id: proof.id || null,
+          url: proof.url,
+          by: proof.by || null,
+          byName: displayName(users, proof.by),
+          at: proof.at || null,
+        }))
+      : [],
     priceCents: order.priceCents,
     scheduledAt: order.scheduledAt || null,
     status: order.status,
@@ -454,7 +463,7 @@ export async function getOrder({ orderId, viewerId = null, includeDeleted = fals
 export async function createOrder({ buyerId, body }) {
   if (typeof buyerId !== 'string' || !buyerId) throw new HttpError(401, '未登录');
   const data = validateCreateOrder(body);
-  const images = normalizeOrderImages(body && body.images) || [];
+  const images = normalizeOrderImages(body && body.images, { userId: buyerId }) || [];
   await sweepExpiredOrders();
   // 没选分类就按标题/描述推断，保证每条订单都能被分类筛选到。
   const category = data.category || inferCategory(data.title, data.description, data.location);
@@ -802,7 +811,7 @@ export async function updateOrder({ orderId, userId, body }) {
     order.priceCents = data.priceCents;
     if (source.scheduledAt !== undefined) order.scheduledAt = data.scheduledAt;
     // 附图只在"还没被接走"时可改：换图等于改需求，接单人看到的内容必须与接单时一致。
-    const nextImages = normalizeOrderImages(source.images);
+    const nextImages = normalizeOrderImages(source.images, { userId });
     if (nextImages !== undefined) order.images = nextImages;
     removedImages = beforeImages.filter((url) => !(order.images || []).includes(url));
     order.updatedAt = nowIso();
@@ -818,18 +827,25 @@ export async function updateOrder({ orderId, userId, body }) {
 export async function addOrderProof({ orderId, userId, images } = {}) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
-  const incoming = normalizeOrderImages(images, { max: MAX_ORDER_PROOFS, label: '凭证图片' });
-  if (!Array.isArray(incoming) || incoming.length === 0) {
-    throw new HttpError(400, '请至少选择一张凭证图片');
-  }
   await sweepExpiredOrders();
 
   let addedCount = 0;
   const updated = await mutateStore((store) => {
     const order = findOrder(store, id);
+    // 先判权限再校验图片：顺序反了会让路人拿到 400（"图片不属于你"），
+    // 等于用错误码暴露「这张图确实存在、只是不是你的」。
     if (order.providerId !== userId) throw new HttpError(403, '只有接单人可以上传服务凭证');
     if (order.status !== 'CLAIMED' && order.status !== 'IN_PROGRESS') {
       throw new HttpError(409, '当前状态不能上传服务凭证');
+    }
+
+    const incoming = normalizeOrderImages(images, {
+      max: MAX_ORDER_PROOFS,
+      label: '凭证图片',
+      userId,
+    });
+    if (!Array.isArray(incoming) || incoming.length === 0) {
+      throw new HttpError(400, '请至少选择一张凭证图片');
     }
 
     const existing = Array.isArray(order.proofs) ? order.proofs : [];

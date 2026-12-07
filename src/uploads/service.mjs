@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from '../auth/http.mjs';
 import { createRateLimiter } from '../messages/ratelimit.mjs';
 import { stripImageMetadata } from './metadata.mjs';
-import { assertQuota, recordUpload } from './quota.mjs';
+import { assertQuota, readIndex, recordUpload } from './quota.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_DIR = 'data/uploads';
@@ -124,9 +124,28 @@ export function readImage(name) {
   }
 }
 
-// 帖子引用附图时校验：必须是本站 /uploads/ 且文件真实存在。
-export function imageExists(url) {
+// 引用附图时校验：必须是本站 /uploads/ 且文件真实存在。
+// 传 forUser 时再查归属：索引里有记录且不是本人 → 拒绝。
+// 索引里没有记录的是配额索引上线前上传的历史文件，保持可用（否则老帖一编辑就报错）。
+// 错误信息统一成「不存在或不属于你」，避免用响应差异探测别人的文件是否存在。
+export function imageExists(url, { forUser } = {}) {
   const match = typeof url === 'string' ? URL_RE.exec(url) : null;
   if (!match) return false;
-  return existsSync(join(uploadDir(), match[1]));
+  const name = match[1];
+  if (!existsSync(join(uploadDir(), name))) return false;
+  if (!forUser) return true;
+
+  const owner = ownerOf(name);
+  return !owner || owner === forUser;
+}
+
+// 图片归属（来自配额索引）；没有记录返回 null。
+export function ownerOf(name) {
+  if (typeof name !== 'string') return null;
+  try {
+    const row = readIndex().files.find((item) => item.name === name);
+    return row && typeof row.userId === 'string' && row.userId ? row.userId : null;
+  } catch {
+    return null;
+  }
 }

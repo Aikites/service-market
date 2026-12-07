@@ -77,12 +77,16 @@
 | `images`（发单附图） | 发单方 | ≤ 3 | 建单时；`PATCH` 可改（订单仍 `OPEN` 时），详情页编辑表单可查看/删除/补传 |
 | `proofs`（服务凭证） | 该单接单人 | ≤ 4（累计） | `CLAIMED` / `IN_PROGRESS` 期间，`POST /api/orders/:id/proofs { images }` |
 
-- 两类图片都必须是本站 `/uploads/<name>` 且文件真实存在，伪造地址 400，重复上传 409；
+- 两类图片都必须是本站 `/uploads/<name>`、文件真实存在，**且必须是自己上传的**：
+  伪造地址 400，引用别人上传的图同样 400（否则知道 URL 就能把别人的图挂到自己名下，
+  那条记录一删还会把别人的文件回收掉）；配额索引之前的历史文件没有归属，保持可用；
 - 图片先经 `POST /api/uploads/image`（base64）上传，**服务端剥离 EXIF/XMP**，
   手机照片里的 GPS 与机型不会跟着公开；
 - 上传有每用户配额（默认 20MB / 100 张，可用 `UPLOAD_USER_QUOTA_BYTES`、
   `UPLOAD_USER_MAX_FILES` 调整），超限 413，且不会产生文件；
-- 匿名访客能看到图片与凭证图，但 `proofs[].by` 为 `null`，只给昵称；
+- **可见性分两档**：`images` 公开（接单人要靠它判断能不能接）；`proofs` 只给发单方、
+  接单人和管理员，其他人（含匿名）拿到的是空数组 + `proofCount`，页面显示「仅双方可见」。
+  凭证里常有门口、门牌、室内照片，不该出现在公开订单页上；
 - 订单取消或违约后不再接受新凭证；
 - **凭证可删**：`DELETE /api/orders/:id/proofs { url }`，只有该单接单人、只在
   `CLAIMED` / `IN_PROGRESS` 期间可删；完成/取消后凭证是举证材料，返回 409；
@@ -98,7 +102,8 @@
 - `tests/site/forum-interactions.test.mjs`：回复立即可见、回复长度校验、点赞两次取消且不重复。
 - `tests/site/forum-delete.test.mjs`：作者软删除后列表/详情不可见、非作者 403、重复删除 404。
 - `tests/site/orders-forum-separation.test.mjs`：建单/改单/删单不改论坛数据，论坛发帖也不影响订单。
-- `tests/site/orders-images.test.mjs`：订单附图与服务凭证的权限、数量上限与状态边界。
+- `tests/site/orders-images.test.mjs`：订单附图与服务凭证的权限、数量上限、状态边界与可见性。
+- `tests/site/uploads-ownership.test.mjs`：附图归属（不能引用别人的图）、历史无归属文件仍可用。
 - `tests/site/orders-proof-reclaim.test.mjs`：凭证通知、删除权限、完成后的锁定与文件回收。
 - `tests/site/order-edit-images.test.mjs`：编辑订单换图/清空/上限，旧图立即回收。
 - `tests/site/uploads-reclaim.test.mjs`：删帖删单回收、GC 宽限期与账本清理。

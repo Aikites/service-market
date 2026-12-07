@@ -334,14 +334,22 @@ async function main() {
       const claim = await api.post(`/api/orders/${state.orderId}/claim`, {}, state.provider.cookie);
       expect(claim.status === 200, `接单 ${claim.status}`);
 
-      const proof = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      // 凭证必须是接单人自己上传的图：拿发单方的图会被归属校验拦下。
+      const proofUpload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.provider.cookie);
+      expect(proofUpload.status === 201, `凭证图上传 ${proofUpload.status}`);
+      const proofUrl = proofUpload.payload.url;
+
+      const borrowed = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      expect(borrowed.status === 400, `引用发单方的图 ${borrowed.status}`);
+
+      const proof = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [proofUrl] }, state.provider.cookie);
       expect(proof.status === 200, `凭证 ${proof.status}: ${JSON.stringify(proof.payload)}`);
       expect(proof.payload.order.proofs.length === 1, '凭证没有落库');
       expect(proof.payload.order.proofs[0].byName === '巡检接单人', '凭证上传者昵称不对');
 
-      const stranger = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.stranger.cookie);
+      const stranger = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [proofUrl] }, state.stranger.cookie);
       expect(stranger.status === 403, `路人传凭证 ${stranger.status}`);
-      const duplicate = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      const duplicate = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [proofUrl] }, state.provider.cookie);
       expect(duplicate.status === 409, `重复凭证 ${duplicate.status}`);
 
       const start = await api.post(`/api/orders/${state.orderId}/start`, {}, state.provider.cookie);
@@ -349,9 +357,19 @@ async function main() {
       const complete = await api.post(`/api/orders/${state.orderId}/complete`, {}, state.buyer.cookie);
       expect(complete.status === 200, `完成 ${complete.status}`);
 
-      const after = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [state.image] }, state.provider.cookie);
+      const after = await api.post(`/api/orders/${state.orderId}/proofs`, { images: [proofUrl] }, state.provider.cookie);
       expect(after.status === 409, `完成后仍可传凭证 ${after.status}`);
-      return '状态机与权限正确';
+
+      // 凭证只给双方看：匿名与无关用户只能看到张数。
+      const anonymous = await api.get(`/api/orders/${state.orderId}`);
+      expect(anonymous.payload.order.proofs.length === 0, '匿名能看到凭证 URL');
+      expect(anonymous.payload.order.proofCount === 1, '匿名看不到凭证张数');
+      const asParty = await api.get(`/api/orders/${state.orderId}`, state.buyer.cookie);
+      expect(asParty.payload.order.proofs.length === 1, '发单方看不到凭证');
+      const adminCookie = await login(api, 'admin@example.com', 'Admin-pass-123');
+      const asAdmin = await api.get(`/api/orders/${state.orderId}`, adminCookie);
+      expect(asAdmin.payload.order.proofs.length === 1, '管理员看不到凭证');
+      return '状态机、归属与可见性正确';
     });
 
     await check('服务凭证可删除且立即回收文件', async () => {

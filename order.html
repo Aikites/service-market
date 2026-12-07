@@ -301,12 +301,14 @@
           ).join("") + "</div>";
         }
 
-        // 服务凭证：接单人在 CLAIMED / IN_PROGRESS 期间上传，双方和访客都能看。
+        // 服务凭证：接单人在 CLAIMED / IN_PROGRESS 期间上传。
+        // 里面常有门口、门牌、室内照片，只给发单方与接单人看；其他人只看到张数。
         function proofSection() {
           const proofs = Array.isArray(order.proofs) ? order.proofs : [];
+          const proofCount = Number(order.proofCount) || proofs.length;
           const provider = currentUser && order.providerId === currentUser.id;
           const canUpload = Boolean(provider) && (order.status === "CLAIMED" || order.status === "IN_PROGRESS");
-          if (!proofs.length && !canUpload) return "";
+          if (!proofs.length && !proofCount && !canUpload) return "";
 
           let html = '<div class="proof-box"><h3>服务凭证</h3>'
             + '<p class="muted" style="margin:0;font-size:11.5px">接单人上传的现场图，用来证明到场与完成情况；服务完成前可删除自己上传的凭证。</p>';
@@ -319,6 +321,9 @@
               + (canUpload ? '<button type="button" class="proof-del" data-remove-proof="' + escapeHtml(proof.url) + '">删除</button>' : "")
               + "</figcaption></figure>"
             ).join("") + "</div>";
+          } else if (proofCount) {
+            html += '<p class="muted" style="margin:6px 0 0;font-size:12px">双方已上传 '
+              + proofCount + ' 张凭证，仅发单方与接单人可见。</p>';
           } else {
             html += '<p class="muted" style="margin:6px 0 0;font-size:12px">还没有上传凭证。</p>';
           }

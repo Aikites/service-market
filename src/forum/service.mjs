@@ -281,9 +281,12 @@ export async function getThread({ threadId, page = 1, pageSize = PAGE_SIZE, view
 
 // 供 routes 与 T-004 共用：创建帖子（含订单/需求关联）。
 // 附图必须真实存在：只校验格式不够，否则可以伪造 /uploads/xxx.jpg 的死链。
-function checkImages(images) {
-  if (images.length > 0 && !images.every((url) => imageExists(url))) {
-    throw new HttpError(400, '附图不存在，请重新上传');
+// 引用附图时校验：必须是本站 /uploads/、文件真实存在，且属于作者本人。
+// 只看存在性的话，知道 URL 就能把别人的图挂到自己帖子里；帖一删还会把别人文件回收掉。
+const NOT_YOUR_IMAGE = '附图不存在或不属于当前账号，请重新上传';
+function checkImages(images, userId) {
+  if (images.length > 0 && !images.every((url) => imageExists(url, { forUser: userId }))) {
+    throw new HttpError(400, NOT_YOUR_IMAGE);
   }
   return images;
 }
@@ -302,7 +305,7 @@ export async function createThread({
   const cleanTitle = assertTitle(title);
   const cleanContent = assertContent(content);
   assertClean(`${cleanTitle}\n${cleanContent}`, '标题或正文');
-  const cleanImages = checkImages(normalizeImages(images));
+  const cleanImages = checkImages(normalizeImages(images), author);
   const ref = assertRef(refType, refId);
   // 频控放在校验之后：非法请求不占配额。
   postLimiter.assertAllowed(author);
@@ -408,7 +411,8 @@ export async function editThread({ threadId, userId, title, content, images } = 
     const nextTitle = title === undefined ? thread.title : assertTitle(title);
     const nextContent = content === undefined ? thread.content : assertContent(content);
     assertClean(`${nextTitle}\n${nextContent}`, '标题或正文');
-    const nextImages = images === undefined ? thread.images || [] : checkImages(normalizeImages(images));
+    const nextImages =
+      images === undefined ? thread.images || [] : checkImages(normalizeImages(images), viewer);
     // 换掉的图在事务外回收：先落盘新引用，再删旧文件，顺序反了会把新图误判成孤儿。
     const removedImages = (thread.images || []).filter((url) => !nextImages.includes(url));
 

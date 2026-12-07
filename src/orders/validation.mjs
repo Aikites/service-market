@@ -48,7 +48,7 @@ export function normalizeCategory(value) {
 //   - 自动去重，保留用户选择的顺序；
 //   - 超过上限直接 400，不静默截断（截断会让用户以为传上去了）。
 // 返回 undefined 表示"调用方没传这个字段"，由上层决定保留原值还是置空。
-export function normalizeOrderImages(value, { max = MAX_ORDER_IMAGES, label = '附图' } = {}) {
+export function normalizeOrderImages(value, { max = MAX_ORDER_IMAGES, label = '附图', userId = null } = {}) {
   if (value === undefined) return undefined;
   if (value === null) return [];
   if (!Array.isArray(value)) throw new HttpError(400, `${label}格式不合法`);
@@ -58,7 +58,11 @@ export function normalizeOrderImages(value, { max = MAX_ORDER_IMAGES, label = '�
     if (typeof item !== 'string') throw new HttpError(400, `${label}格式不合法`);
     const url = item.trim();
     if (!url) continue;
-    if (!imageExists(url)) throw new HttpError(400, `${label}不存在，请重新上传`);
+    // 归属一并校验：只管存在性的话，知道 URL 就能把别人的图挂到自己名下，
+    // 那条记录一删还会把别人的文件回收掉。
+    if (!imageExists(url, { forUser: userId })) {
+      throw new HttpError(400, `${label}不存在或不属于当前账号，请重新上传`);
+    }
     if (!unique.includes(url)) unique.push(url);
   }
   if (unique.length > max) throw new HttpError(400, `${label}最多 ${max} 张`);
