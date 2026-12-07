@@ -186,6 +186,59 @@ function drillPhoto({ width = 640, height = 420, label = 0 } = {}) {
   ]);
 }
 
+// 主页封面：柔和的对角三色渐变 + 暗角，比「占位图」更像一张壁纸。
+// 色相按 seed 旋转，不同账号的封面不会撞色。
+function coverPhoto({ width = 960, height = 540, seed = 0 } = {}) {
+  const hsl = (h, s, l) => {
+    const hue = ((h % 360) + 360) % 360 / 360;
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p2 = 2 * l - q;
+    const channel = (t) => {
+      let value = t < 0 ? t + 1 : t > 1 ? t - 1 : t;
+      if (value < 1 / 6) return p2 + (q - p2) * 6 * value;
+      if (value < 1 / 2) return q;
+      if (value < 2 / 3) return p2 + (q - p2) * (2 / 3 - value) * 6;
+      return p2;
+    };
+    return [channel(hue + 1 / 3), channel(hue), channel(hue - 1 / 3)].map((v) => Math.round(v * 255));
+  };
+
+  const base = 196 + (seed % 5) * 34;
+  const stops = [hsl(base, 0.52, 0.24), hsl(base + 34, 0.48, 0.34), hsl(base + 74, 0.42, 0.46)];
+  const rows = [];
+  for (let y = 0; y < height; y += 1) {
+    const row = Buffer.alloc(1 + width * 3);
+    row[0] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const t = Math.min(0.999, x / width * 0.62 + y / height * 0.38);
+      const index = t < 0.5 ? 0 : 1;
+      const local = t < 0.5 ? t * 2 : (t - 0.5) * 2;
+      const from = stops[index];
+      const to = stops[index + 1];
+      // 暗角：离中心越远越暗，让封面上的白字更好读
+      const dx = x / width - 0.5;
+      const dy = y / height - 0.5;
+      const vignette = 1 - Math.min(0.34, (dx * dx + dy * dy) * 0.9);
+      const offset = 1 + x * 3;
+      row[offset] = Math.round((from[0] + (to[0] - from[0]) * local) * vignette);
+      row[offset + 1] = Math.round((from[1] + (to[1] - from[1]) * local) * vignette);
+      row[offset + 2] = Math.round((from[2] + (to[2] - from[2]) * local) * vignette);
+    }
+    rows.push(row);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(Buffer.concat(rows), { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 function uploadPhoto(userId, label) {
   const result = saveImage({ userId, data: drillPhoto({ label }).toString('base64') });
   return result.url;
@@ -259,7 +312,11 @@ async function ensureAppearance(account, userId) {
   if (current.customized && current.theme === targetTheme && current.bio === (account.bio || '')) return false;
 
   const body = { theme: targetTheme, bio: account.bio || '', overlay: 0.32 };
-  if (account.cover) body.coverUrl = uploadPhoto(userId, '主页封面');
+  if (account.cover) {
+    // 用壁纸生成器，别让演示主页顶着一张方框占位图。
+    const seed = account.idSeq ? Number(account.idSeq) % 5 : 0;
+    body.coverUrl = saveImage({ userId, data: coverPhoto({ seed }).toString('base64') }).url;
+  }
   await updateAppearance({ userId, body });
   stats.appearances += 1;
   return true;
