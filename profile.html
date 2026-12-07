@@ -42,6 +42,11 @@
       .message[data-kind="error"] { color: var(--bad); }
       .message[data-kind="ok"] { color: var(--good); }
       .empty { color: var(--muted); font-size: 13px; }
+      .rn-form { display: grid; gap: 10px; margin-top: 12px; max-width: 420px; }
+      .rn-form label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+      .rn-form input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font: inherit; }
+      .badge.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--good); }
+      .badge.warn { border-color: rgba(251, 191, 36, 0.45); color: var(--warn); }
     </style>
   </head>
   <body>
@@ -82,6 +87,22 @@
           </div>
           <button class="follow" id="verify-send" type="button">发送验证邮件</button>
         </div>
+      </section>
+
+      <section class="panel hidden" id="realname-panel">
+        <div class="head">
+          <div>
+            <h2 style="margin: 0">实名认证</h2>
+            <p class="meta" id="realname-text"></p>
+          </div>
+          <span class="badge" id="realname-state">未实名</span>
+        </div>
+        <form class="rn-form hidden" id="realname-form" autocomplete="off">
+          <label>真实姓名<input id="realname-name" maxlength="30" required placeholder="与身份证一致" /></label>
+          <label>身份证号<input id="realname-id" maxlength="18" required placeholder="18 位，最后一位可为 X" /></label>
+          <p class="meta">身份证号只用于核验：服务端只保存前 3 后 4 的掩码与不可逆指纹，不存原号。审核通过后才能发单与接单。</p>
+          <div><button class="follow" type="submit" id="realname-submit">提交审核</button></div>
+        </form>
       </section>
 
       <section class="panel">
@@ -152,6 +173,11 @@
           document.title = data.name + " · 个人主页";
           $("name").textContent = data.name;
           if (data.status === "BANNED") $("name").appendChild(el("span", "badge", "已封禁"));
+          // 只公开「是否实名通过」这一位，证件信息谁都看不到。
+          if (data.realnameVerified) {
+            const badge = el("span", "badge ok", "已实名");
+            $("name").appendChild(badge);
+          }
 
           const meta = [
             "加入于 " + (formatDate(data.joinedAt) || "未知"),
@@ -244,6 +270,84 @@
           }
         }
 
+        async function loadRealname() {
+          if (!me || userId !== me.id) {
+            $("realname-panel").classList.add("hidden");
+            return;
+          }
+          $("realname-panel").classList.remove("hidden");
+          const form = $("realname-form");
+          const state = $("realname-state");
+          let detail = { status: me.realnameStatus || "NONE" };
+          try {
+            const response = await fetch("/api/auth/realname", { headers: { accept: "application/json" } });
+            const payload = await response.json().catch(() => ({}));
+            if (response.ok && payload.ok) detail = payload.realname;
+          } catch {
+            // 拿不到详情就按 /me 的状态渲染，页面不至于空白
+          }
+
+          if (detail.status === "APPROVED") {
+            $("realname-text").textContent =
+              "已通过实名认证" + (detail.idMasked ? "（证件 " + detail.idMasked + "）" : "") + "，可以正常发单与接单。";
+            state.textContent = "已实名";
+            state.className = "badge ok";
+            form.classList.add("hidden");
+            return;
+          }
+          if (detail.status === "PENDING") {
+            $("realname-text").textContent = "资料已提交，等待管理员审核。审核通过后才能发单与接单。";
+            state.textContent = "审核中";
+            state.className = "badge warn";
+            form.classList.add("hidden");
+            return;
+          }
+          if (detail.status === "REJECTED") {
+            $("realname-text").textContent =
+              "上次提交未通过" + (detail.note ? "：" + detail.note : "") + "。核对后可以重新提交。";
+            state.textContent = "未通过";
+            state.className = "badge warn";
+            form.classList.remove("hidden");
+            if (detail.name) $("realname-name").value = detail.name;
+            return;
+          }
+          $("realname-text").textContent =
+            "还没有实名认证。发单和接单都需要先通过实名认证——这是为了出事时能找到人，也让评价能落到真实的人身上。";
+          state.textContent = "未实名";
+          state.className = "badge";
+          form.classList.remove("hidden");
+        }
+
+        async function submitRealname(event) {
+          event.preventDefault();
+          const button = $("realname-submit");
+          button.disabled = true;
+          try {
+            const response = await fetch("/api/auth/realname", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({
+                name: $("realname-name").value,
+                idNumber: $("realname-id").value,
+              }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.status === 401) {
+              window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+              return;
+            }
+            if (!response.ok || !payload.ok) throw new Error(payload.error || "提交失败");
+            $("realname-id").value = "";
+            setMessage("已提交实名认证，审核通过后就能发单和接单了。", "ok");
+            me = Object.assign({}, me, { realnameStatus: payload.realname.status });
+            await loadRealname();
+          } catch (error) {
+            setMessage(error.message || "提交失败，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
         async function toggleFollow() {
           if (!me) {
             window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
@@ -273,6 +377,7 @@
         }
 
         $("follow").addEventListener("click", toggleFollow);
+        $("realname-form").addEventListener("submit", submitRealname);
         $("verify-send").addEventListener("click", async () => {
           const button = $("verify-send");
           button.disabled = true;
@@ -304,6 +409,7 @@
 
         refreshAuth()
           .then(() => (userId ? loadProfile() : null))
+          .then(() => loadRealname())
           .then(() => (userId ? loadPeople("followers") : null))
           .catch((error) => setMessage(error.message, "error"));
       })();

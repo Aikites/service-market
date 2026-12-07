@@ -17,6 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { checkPasswordPolicy, hashPassword } from '../src/auth/password.mjs';
+import { approveRealnameDirect } from '../src/auth/realname.mjs';
 import { mutateStore as mutateAuth, readStore as readAuth } from '../src/auth/store.mjs';
 import { createReply, createThread, listThreads } from '../src/forum/service.mjs';
 import { readStore as readForum } from '../src/forum/store.mjs';
@@ -30,6 +31,7 @@ import {
 } from '../src/orders/service.mjs';
 import { readStore as readOrders } from '../src/orders/store.mjs';
 import { submitReview } from '../src/reviews/service.mjs';
+import { makeIdNumber } from './lib/uniq-id.mjs';
 
 const argv = process.argv.slice(2);
 const hasFlag = (name) => argv.includes(name);
@@ -64,12 +66,14 @@ if (dataDir) {
 }
 
 const confirmed = hasFlag('--yes');
-const stats = { users: 0, orders: 0, reviews: 0, threads: 0, replies: 0, messages: 0, skipped: 0 };
+const stats = { users: 0, realnames: 0, orders: 0, reviews: 0, threads: 0, replies: 0, messages: 0, skipped: 0 };
 
 // 演示账号与 deploy/demo-data 保持一致，方便直接在登录页试。
+// realName / idSeq 用于实名认证：不发单接单的演示账号也得实名，
+// 否则 v26 的门禁会先把种子脚本自己拦住。
 const ACCOUNTS = [
-  { email: 'demo@example.com', password: 'Demo#2026a', name: '演示买家', role: 'USER' },
-  { email: 'runner@example.com', password: 'Demo#2026b', name: '演示服务商', role: 'USER' },
+  { email: 'demo@example.com', password: 'Demo#2026a', name: '演示买家', role: 'USER', realName: '演示买家', idSeq: '901' },
+  { email: 'runner@example.com', password: 'Demo#2026b', name: '演示服务商', role: 'USER', realName: '演示服务商', idSeq: '902' },
 ];
 
 async function ensureUser(account) {
@@ -109,12 +113,25 @@ async function ensureOrder({ buyerId, title, body }) {
   return { order, created: true };
 }
 
+async function ensureRealname(account, userId) {
+  const user = readAuth().users.find((item) => item.id === userId);
+  if (user && user.realname && user.realname.status === 'APPROVED') return false;
+  await approveRealnameDirect({
+    userId,
+    name: account.realName,
+    idNumber: makeIdNumber({ birth: '19900301', seq: account.idSeq }),
+  });
+  return true;
+}
+
 async function run() {
   const created = [];
   for (const account of ACCOUNTS) {
     const result = await ensureUser(account);
     created.push(result);
     if (!result.created) stats.skipped += 1;
+    // 实名通过：v26 起发单/接单都要过这一关，种子数据得先把自己弄成合法参与方。
+    if (await ensureRealname(account, result.id)) stats.realnames += 1;
   }
   const buyerId = created[0].id;
   const runnerId = created[1].id;
@@ -292,7 +309,7 @@ try {
   console.log(`  账号     demo@example.com / Demo#2026a（买家）`);
   console.log(`           runner@example.com / Demo#2026b（服务商）`);
   console.log(
-    `  新增     用户 ${stats.users}、订单 ${stats.orders}、评价 ${stats.reviews}、帖子 ${stats.threads}、回复 ${stats.replies}、私信 ${stats.messages}`
+    `  新增     用户 ${stats.users}、实名 ${stats.realnames}、订单 ${stats.orders}、评价 ${stats.reviews}、帖子 ${stats.threads}、回复 ${stats.replies}、私信 ${stats.messages}`
   );
   console.log(`  跳过     ${stats.skipped} 条已存在的数据`);
 } catch (error) {

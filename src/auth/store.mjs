@@ -49,6 +49,25 @@ function normalizeToken(raw) {
   };
 }
 
+const REALNAME_STATUSES = new Set(['NONE', 'PENDING', 'APPROVED', 'REJECTED']);
+
+// 只保留允许的字段：万一旧数据里混进了明文身份证号，读取时直接丢掉。
+function normalizeRealname(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const status = typeof raw.status === 'string' ? raw.status.toUpperCase() : '';
+  if (!REALNAME_STATUSES.has(status) || status === 'NONE') return null;
+  return {
+    status,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    idMasked: typeof raw.idMasked === 'string' ? raw.idMasked : '',
+    idHash: typeof raw.idHash === 'string' ? raw.idHash : '',
+    submittedAt: typeof raw.submittedAt === 'string' ? raw.submittedAt : null,
+    reviewedAt: typeof raw.reviewedAt === 'string' ? raw.reviewedAt : null,
+    reviewedBy: typeof raw.reviewedBy === 'string' ? raw.reviewedBy : null,
+    note: typeof raw.note === 'string' ? raw.note : null,
+  };
+}
+
 function normalizeStore(raw) {
   const data = raw && typeof raw === 'object' ? raw : {};
   const users = Array.isArray(data.users)
@@ -65,6 +84,8 @@ function normalizeStore(raw) {
           status: typeof user.status === 'string' && user.status ? user.status : 'ACTIVE',
           emailVerified: user.emailVerified === true,
           emailVerifiedAt: typeof user.emailVerifiedAt === 'string' ? user.emailVerifiedAt : null,
+          // 实名记录按白名单字段归一化：身份证号从不落盘，这里只能有掩码与指纹。
+          realname: normalizeRealname(user.realname),
         }))
     : [];
   const now = Date.now();

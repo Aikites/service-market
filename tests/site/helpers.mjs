@@ -37,6 +37,10 @@ export async function startServer(extraEnv = {}) {
     RISK_DATA_FILE: join(dir, 'risk.json'),
     NOTIFICATIONS_DATA_FILE: join(dir, 'notifications.json'),
     SOCIAL_DATA_FILE: join(dir, 'social.json'),
+    SHARES_DATA_FILE: join(dir, 'shares.json'),
+    // 老用例只关心交易规则本身，实名门禁另有 tests/site/realname.test.mjs 专门覆盖。
+    // 需要门禁的用例在 startServer({ REALNAME_REQUIRED: '1' }) 里显式打开。
+    REALNAME_REQUIRED: '0',
     UPLOAD_DIR: join(dir, 'uploads'),
     // 归属索引必须一起指到临时目录，否则测试会把配额账本写进仓库 data/。
     UPLOAD_INDEX_FILE: join(dir, 'uploads.json'),

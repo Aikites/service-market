@@ -21,6 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { checkPasswordPolicy, hashPassword } from '../src/auth/password.mjs';
+import { approveRealnameDirect } from '../src/auth/realname.mjs';
 import { mutateStore as mutateAuth, readStore as readAuth } from '../src/auth/store.mjs';
 import { createReply, createThread, listThreads } from '../src/forum/service.mjs';
 import { readStore as readForum } from '../src/forum/store.mjs';
@@ -37,6 +38,7 @@ import { readStore as readOrders } from '../src/orders/store.mjs';
 import { submitReview } from '../src/reviews/service.mjs';
 import { readStore as readReviews } from '../src/reviews/store.mjs';
 import { saveImage } from '../src/uploads/service.mjs';
+import { makeIdNumber } from './lib/uniq-id.mjs';
 
 const argv = process.argv.slice(2);
 const hasFlag = (name) => argv.includes(name);
@@ -80,6 +82,7 @@ const stats = {
   users: 0,
   reset: 0,
   verified: 0,
+  realnames: 0,
   orders: 0,
   proofs: 0,
   reviews: 0,
@@ -100,10 +103,12 @@ const ACCOUNTS = [
     name: '演习买家·林',
     verified: false, // 故意不验证：现场演示「重发验证邮件」能真收到信
     note: '主演示号（真实邮箱，可收验证/找回密码信）',
+    realName: '林晏',
+    idSeq: '911',
   },
-  { key: 'buyer2', email: 'buyer2@drill.example', name: '演习买家·周', verified: true },
-  { key: 'runner1', email: 'runner1@drill.example', name: '演习服务商·陈', verified: true },
-  { key: 'runner2', email: 'runner2@drill.example', name: '演习服务商·吴', verified: true },
+  { key: 'buyer2', email: 'buyer2@drill.example', name: '演习买家·周', verified: true, realName: '周岚', idSeq: '912' },
+  { key: 'runner1', email: 'runner1@drill.example', name: '演习服务商·陈', verified: true, realName: '陈牧', idSeq: '913' },
+  { key: 'runner2', email: 'runner2@drill.example', name: '演习服务商·吴', verified: true, realName: '吴桐', idSeq: '914' },
   {
     key: 'newbie',
     email: 'newbie@drill.example',
@@ -222,6 +227,21 @@ async function ensureUser(account) {
   });
   stats.users += 1;
   return { id: user.id, created: true, reset: false };
+}
+
+// 演习账号里除新人外都实名通过：v26 起没实名不能发单/接单，种子数据自己也得过关。
+// 新人故意不实名——用于演示「发单被拦 → 去实名 → 审核中 → 通过」这条链路。
+async function ensureRealname(account, userId) {
+  if (!account.realName) return false;
+  const user = readAuth().users.find((item) => item.id === userId);
+  if (user && user.realname && user.realname.status === 'APPROVED') return false;
+  await approveRealnameDirect({
+    userId,
+    name: account.realName,
+    idNumber: makeIdNumber({ birth: '19920405', seq: account.idSeq }),
+  });
+  stats.realnames += 1;
+  return true;
 }
 
 async function markVerified(userId) {
@@ -352,6 +372,7 @@ async function run() {
     ids[account.key] = result.id;
     if (!result.created) stats.skipped += 1;
     if (account.verified) await markVerified(result.id);
+    await ensureRealname(account, result.id);
   }
   const created = [];
   for (const plan of ORDER_PLAN) {
@@ -492,7 +513,10 @@ if (!confirmed) {
   console.log('将要写入演习账号与演练数据：');
   console.log(`  账号 ${ACCOUNTS.length} 个（口令统一 ${DRILL_PASSWORD}）`);
   for (const account of ACCOUNTS) {
-    console.log(`    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '已验证' : '未验证'}`);
+    console.log(
+      `    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '邮箱已验证' : '邮箱未验证'}  ` +
+        `${account.realName ? '已实名' : '未实名'}`
+    );
   }
   console.log(`  订单 ${ORDER_PLAN.length} 笔（待接 3 / 已接单 1 / 服务中 1 / 已完成 1 / 已取消 1）`);
   console.log('  另有：服务凭证 1 张、双向评价 2 条、论坛帖 2 个、回复 2 条、私信 3 条');
@@ -511,7 +535,7 @@ try {
     console.log(`    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '已验证' : '未验证'}`);
   }
   console.log(
-    `  新增 用户 ${stats.users}、订单 ${stats.orders}、凭证 ${stats.proofs}、评价 ${stats.reviews}、` +
+    `  新增 用户 ${stats.users}、实名 ${stats.realnames}、订单 ${stats.orders}、凭证 ${stats.proofs}、评价 ${stats.reviews}、` +
       `帖子 ${stats.threads}、回复 ${stats.replies}、私信 ${stats.messages}`
   );
   if (stats.reset) console.log(`  重置口令 ${stats.reset} 个已存在的演习账号`);

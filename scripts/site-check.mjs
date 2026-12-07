@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeIdNumber } from './lib/uniq-id.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const VERBOSE = process.argv.includes('--verbose');
@@ -247,6 +248,46 @@ async function main() {
       return '3 个账号';
     });
 
+    await check('实名认证：未实名被拦，审核通过后放行', async () => {
+      const blocked = await api.post('/api/orders', orderBody(), state.buyer.cookie);
+      expect(blocked.status === 403, `未实名发单 ${blocked.status}`);
+      expect(String(blocked.payload.error || '').includes('实名'), '错误文案没提实名');
+
+      const submitBuyer = await api.post(
+        '/api/auth/realname',
+        { name: '巡检甲', idNumber: makeIdNumber({ birth: '19900101', seq: '701' }) },
+        state.buyer.cookie
+      );
+      expect(submitBuyer.status === 200, `发单方提交实名 ${submitBuyer.status}: ${JSON.stringify(submitBuyer.payload)}`);
+      const submitProvider = await api.post(
+        '/api/auth/realname',
+        { name: '巡检乙', idNumber: makeIdNumber({ birth: '19900101', seq: '702' }) },
+        state.provider.cookie
+      );
+      expect(submitProvider.status === 200, `接单人提交实名 ${submitProvider.status}`);
+
+      const pendingBlocked = await api.post('/api/orders', orderBody({ title: '审核中发单' }), state.buyer.cookie);
+      expect(pendingBlocked.status === 403, `审核中发单 ${pendingBlocked.status}`);
+
+      const adminCookie = await login(api, 'admin@example.com', 'Admin-pass-123');
+      const pending = await api.get('/api/admin/realnames?status=PENDING', adminCookie);
+      expect(pending.status === 200, `待审列表 ${pending.status}`);
+      expect(pending.payload.total >= 2, `待审数量 ${pending.payload.total}`);
+
+      for (const user of [state.buyer, state.provider]) {
+        const approve = await api.post(
+          `/api/admin/realnames/${user.id}`,
+          { action: 'APPROVE', note: '巡检通过' },
+          adminCookie
+        );
+        expect(approve.status === 200, `审核 ${user.id} → ${approve.status}: ${JSON.stringify(approve.payload)}`);
+      }
+
+      const me = await api.get('/api/auth/me', state.buyer.cookie);
+      expect(me.payload.user.realnameStatus === 'APPROVED', '通过后 realnameStatus 不是 APPROVED');
+      return '2 个账号通过审核';
+    });
+
     await check('邮箱验证：邮件可达且令牌一次性', async () => {
       const user = await register(api, '巡检邮箱验证');
       expect(user.verificationSent === true, '注册没有发出验证邮件');
@@ -322,6 +363,19 @@ async function main() {
       const detail = await api.get(`/api/orders/${state.orderId}`);
       expect(detail.payload.order.images[0] === state.image, '匿名详情看不到图');
       return state.orderId;
+    });
+
+    await check('转发：计数、去重与 404', async () => {
+      const first = await api.post(`/api/orders/${state.orderId}/share`, { channel: 'COPY' });
+      expect(first.status === 200, `转发 ${first.status}`);
+      expect(first.payload.count === 1, `首次计数 ${first.payload.count}`);
+      const again = await api.post(`/api/orders/${state.orderId}/share`, { channel: 'COPY' });
+      expect(again.payload.deduped === true && again.payload.count === 1, '同账号重复转发没去重');
+      const counts = await api.get(`/api/share/counts?type=ORDER&ids=${state.orderId}`);
+      expect(counts.payload.counts[state.orderId] === 1, '计数接口不一致');
+      const missing = await api.post('/api/orders/ord_not_exist/share', {});
+      expect(missing.status === 404, `不存在订单 ${missing.status}`);
+      return '1 次转发（去重生效）';
     });
 
     await check('订单图片数量与来源校验', async () => {

@@ -12,6 +12,10 @@ export function publicUser(user) {
     role: user.role,
     // B2-7：前端据此显示「邮箱未验证」提示；不返回令牌与验证时间以外的敏感字段。
     emailVerified: user.emailVerified === true,
+    // 实名校验状态：前端据此决定能不能发单/接单，以及显示哪个入口。
+    realnameStatus: user.realname && user.realname.status ? user.realname.status : 'NONE',
+    // 本人可见的掩码（不含身份证号，本来也没存）。
+    realnameMasked: user.realname && user.realname.idMasked ? user.realname.idMasked : '',
     createdAt: user.createdAt,
   };
 }

@@ -22,12 +22,15 @@
 //   GET    /api/admin/risk/allowlist    风控白名单
 //   POST   /api/admin/risk/allowlist    增删白名单 { userId, note, enabled }
 //   GET    /api/admin/risk/logs         风控日志
+//   GET    /api/admin/realnames         实名认证申请（?status=PENDING|APPROVED|REJECTED|ALL）
+//   POST   /api/admin/realnames/:id     审核实名 { action: APPROVE|REJECT, note }
 //
 // 安全约束：全部先过 requireAdmin；不返回 passwordHash；不允许改自己的角色，
 // 也不允许把最后一个管理员降级/封禁（否则没人能再进后台）。
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireAdmin } from '../auth/middleware.mjs';
+import { listRealnames, reviewRealname } from '../auth/realname.mjs';
 import { revokeUserSessions } from '../auth/session.mjs';
 import { mutateStore as mutateAuthStore, readStore as readAuthStore } from '../auth/store.mjs';
 import { deleteThreadAsAdmin, hideThreadsOfAuthor, setThreadPinned } from '../forum/service.mjs';
@@ -508,6 +511,28 @@ async function handleAllowlistSet(req, res) {
   return sendJson(res, 200, { ok: true, ...result });
 }
 
+async function handleRealnameList(req, res, ctx) {
+  await requireAdmin(req);
+  const status = String(ctx.searchParams.get('status') || 'PENDING').toUpperCase();
+  const limit = clampInt(ctx.searchParams.get('limit'), 100, 1, 300);
+  const offset = clampInt(ctx.searchParams.get('offset'), 0, 0, 100000);
+  const result = listRealnames({ status, limit, offset });
+  return sendJson(res, 200, { ok: true, ...result });
+}
+
+async function handleRealnameReview(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const body = await readJsonBody(req);
+  const result = await reviewRealname({
+    userId: ctx.match[1],
+    adminId: user.id,
+    action: body.action,
+    note: body.note,
+  });
+  return sendJson(res, 200, { ok: true, ...result });
+}
+
 async function handleRiskLogs(req, res, ctx) {
   await requireAdmin(req);
   const auth = readAuthStore();
@@ -541,6 +566,8 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/risk\/allowlist$/, handle: handleAllowlistList },
   { method: 'POST', pattern: /^\/api\/admin\/risk\/allowlist$/, handle: handleAllowlistSet },
   { method: 'GET', pattern: /^\/api\/admin\/risk\/logs$/, handle: handleRiskLogs },
+  { method: 'GET', pattern: /^\/api\/admin\/realnames$/, handle: handleRealnameList },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/realnames/${ID}$`), handle: handleRealnameReview },
 ];
 
 // 返回 true 表示请求已被管理接口接管。

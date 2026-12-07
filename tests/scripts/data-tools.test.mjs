@@ -44,7 +44,7 @@ describe('演示数据种子', () => {
     const target = join(dir, 'seeded');
     const first = runTool('seed.mjs', ['--yes', '--data-dir', target]);
     expect(first.status).toBe(0);
-    expect(first.stdout).toContain('用户 2、订单 5、评价 2');
+    expect(first.stdout).toContain('用户 2、实名 2、订单 5、评价 2');
 
     const orders = readJson(join(target, 'orders.json')).orders;
     expect(orders).toHaveLength(5);
@@ -68,7 +68,7 @@ describe('演示数据种子', () => {
 
     const second = runTool('seed.mjs', ['--yes', '--data-dir', target]);
     expect(second.status).toBe(0);
-    expect(second.stdout).toContain('新增     用户 0、订单 0、评价 0');
+    expect(second.stdout).toContain('新增     用户 0、实名 0、订单 0、评价 0');
     expect(readJson(join(target, 'orders.json')).orders).toHaveLength(5);
     expect(readJson(join(target, 'reviews.json')).reviews).toHaveLength(2);
   });
@@ -87,7 +87,7 @@ describe('演习数据种子', () => {
     const target = join(dir, 'drill');
     const first = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
     expect(first.status).toBe(0);
-    expect(first.stdout).toContain('用户 5、订单 7');
+    expect(first.stdout).toContain('用户 5、实名 4、订单 7');
 
     const users = readJson(join(target, 'auth.json')).users;
     expect(users).toHaveLength(5);
@@ -113,7 +113,7 @@ describe('演习数据种子', () => {
 
     const second = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
     expect(second.status).toBe(0);
-    expect(second.stdout).toContain('新增 用户 0、订单 0');
+    expect(second.stdout).toContain('新增 用户 0、实名 0、订单 0');
     expect(readJson(join(target, 'orders.json')).orders).toHaveLength(7);
   }, 30000);
 });

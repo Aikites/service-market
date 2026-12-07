@@ -90,6 +90,8 @@
         <a class="button" href="/forum">论坛</a>
       </nav>
 
+      <div class="share-slot" data-share-type="ORDER" style="margin: 0 0 12px"></div>
+
       <section class="panel" id="panel">
         <p class="muted">加载中…</p>
       </section>
@@ -373,7 +375,13 @@
           const canEdit = mine && order.editable === true;
           const actions = [];
 
-          if (order.status === "OPEN" && !mine) actions.push(actionButton("接单", "claim", "primary"));
+          // 实名门禁：没通过实名的用户仍能看到「接单」，但点了会被告知去认证，
+          // 服务端也会再挡一次（前端只是省一次失败请求）。
+          const realnameOk =
+            Boolean(currentUser) && (currentUser.role === "ADMIN" || currentUser.realnameStatus === "APPROVED");
+          if (order.status === "OPEN" && !mine) {
+            actions.push(actionButton(realnameOk ? "接单" : "实名后接单", "claim", realnameOk ? "primary" : ""));
+          }
           if (order.status === "CLAIMED" && provider) {
             actions.push(actionButton("开始服务", "start", "primary"));
             actions.push(actionButton("放弃接单", "release", "danger"));
@@ -413,6 +421,9 @@
               ? (canEdit
                 ? '<p class="owner-tip">这是你发布的订单：只有你能编辑或删除它，其他人只能查看和接单。</p>'
                 : '<p class="owner-tip lock">🔒 ' + escapeHtml(order.lockReason || "当前状态不可修改") + '：接单后订单内容已锁定，如需变更请先与接单人沟通，或取消订单后重发。</p>')
+              : "")
+            + (order.status === "OPEN" && !mine && currentUser && !realnameOk
+              ? '<p class="owner-tip lock">接单需要先完成实名认证：<a href="/profile.html#realname">去个人中心提交</a>，审核通过后即可接单。</p>'
               : "")
             + '<div class="actions">' + actions.join("") + "</div>"
             + (editing && canEdit ? editForm() : "")
@@ -659,6 +670,15 @@
         }
 
         async function act(action) {
+          if (
+            action === "claim" &&
+            currentUser &&
+            currentUser.role !== "ADMIN" &&
+            currentUser.realnameStatus !== "APPROVED"
+          ) {
+            setMessage("接单需要先完成实名认证：个人中心 → 实名认证，审核通过后再回来接单。", "error");
+            return;
+          }
           if (action === "toggle-edit") {
             editing = !editing;
             editImages = editing ? (order.images || []).slice() : [];

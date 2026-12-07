@@ -102,6 +102,7 @@
         <button type="button" data-tab="orders">订单</button>
         <button type="button" data-tab="reports">举报<span id="report-badge"></span></button>
         <button type="button" data-tab="risk">风控<span id="risk-badge"></span></button>
+        <button type="button" data-tab="realname">实名<span id="realname-badge"></span></button>
       </nav>
 
       <!-- 概览 -->
@@ -169,6 +170,33 @@
             </table>
           </div>
           <p class="message" id="users-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 实名认证 -->
+      <div data-panel="realname" class="hidden">
+        <section class="panel">
+          <h2>实名认证审核</h2>
+          <p class="muted">只存掩码与指纹，后台也看不到完整身份证号。通过后该账号才能发单与接单。</p>
+          <div class="filters">
+            <select id="realname-status">
+              <option value="PENDING">待审核</option>
+              <option value="APPROVED">已通过</option>
+              <option value="REJECTED">已驳回</option>
+              <option value="ALL">全部</option>
+            </select>
+            <button class="mini" id="realname-reload" type="button">刷新</button>
+            <span class="muted" id="realname-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>称呼</th><th>邮箱</th><th>真实姓名</th><th>证件</th><th>提交时间</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="realname-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="realname-message" role="status" aria-live="polite"></p>
         </section>
       </div>
 
@@ -1152,6 +1180,95 @@
           }
         }
 
+        const REALNAME_TEXT = { PENDING: "待审核", APPROVED: "已通过", REJECTED: "已驳回", NONE: "未提交" };
+
+        async function loadRealnames() {
+          setMessage($("realname-message"), "读取中…", "");
+          try {
+            const status = $("realname-status").value;
+            const data = await api("/api/admin/realnames?status=" + encodeURIComponent(status) + "&limit=200");
+            renderRealnames(Array.isArray(data.items) ? data.items : []);
+            setMessage($("realname-message"), "", "");
+          } catch (error) {
+            setMessage($("realname-message"), error.message, "error");
+          }
+        }
+
+        async function refreshRealnameBadge() {
+          try {
+            const data = await api("/api/admin/realnames?status=PENDING&limit=1");
+            const badge = $("realname-badge");
+            badge.textContent = data.total ? String(data.total) : "";
+          } catch { /* badge 是锦上添花，失败就算了 */ }
+        }
+
+        function renderRealnames(items) {
+          const tbody = $("realname-rows");
+          tbody.textContent = "";
+          $("realname-count").textContent = "共 " + items.length + " 条";
+          if (!items.length) {
+            tbody.appendChild(emptyRow(7, "这个状态下没有记录"));
+            return;
+          }
+          for (const item of items) {
+            const rn = item.realname || {};
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(item.name || "—"));
+            tr.appendChild(cell(item.email || "—"));
+            tr.appendChild(cell(rn.name || "—"));
+            tr.appendChild(cell(rn.idMasked || "—"));
+            tr.appendChild(cell(formatDate(rn.submittedAt)));
+            tr.appendChild(tagCell(REALNAME_TEXT[rn.status] || rn.status, "status", rn.status));
+
+            const op = document.createElement("td");
+            if (rn.status === "PENDING") {
+              const ok = document.createElement("button");
+              ok.type = "button";
+              ok.className = "mini";
+              ok.textContent = "通过";
+              ok.addEventListener("click", () => reviewRealname(item.userId, "APPROVE"));
+              const no = document.createElement("button");
+              no.type = "button";
+              no.className = "mini danger";
+              no.textContent = "驳回";
+              no.addEventListener("click", () => reviewRealname(item.userId, "REJECT"));
+              op.append(ok, no);
+            } else if (rn.status === "REJECTED" && rn.note) {
+              op.textContent = "原因：" + rn.note;
+            } else {
+              op.textContent = rn.reviewedAt ? formatDate(rn.reviewedAt) : "—";
+            }
+            tr.appendChild(op);
+            tbody.appendChild(tr);
+          }
+        }
+
+        async function reviewRealname(userId, action) {
+          let note = "";
+          if (action === "REJECT") {
+            const input = window.prompt("驳回原因（会原文发给用户，至少 2 个字）：", "");
+            if (input === null) return;
+            note = input.trim();
+            if (note.length < 2) {
+              setMessage($("realname-message"), "驳回需要填写原因", "error");
+              return;
+            }
+          }
+          setMessage($("realname-message"), "提交中…", "");
+          try {
+            await api("/api/admin/realnames/" + encodeURIComponent(userId), {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ action, note }),
+            });
+            setMessage($("realname-message"), action === "APPROVE" ? "已通过" : "已驳回", "ok");
+            await loadRealnames();
+            refreshRealnameBadge();
+          } catch (error) {
+            setMessage($("realname-message"), error.message, "error");
+          }
+        }
+
         function switchTab(name) {
           for (const button of document.querySelectorAll("#tabs button")) {
             button.classList.toggle("active", button.dataset.tab === name);
@@ -1164,6 +1281,7 @@
           if (name === "orders") loadOrders();
           if (name === "reports") loadReports();
           if (name === "risk") loadRiskPanel();
+          if (name === "realname") loadRealnames();
         }
 
         $("tabs").addEventListener("click", (event) => {
@@ -1187,6 +1305,8 @@
         $("report-status").addEventListener("change", loadReports);
         $("report-reload").addEventListener("click", loadReports);
         $("risk-reload").addEventListener("click", loadRiskPanel);
+        $("realname-status").addEventListener("change", loadRealnames);
+        $("realname-reload").addEventListener("click", loadRealnames);
         $("risk-penalty-reload").addEventListener("click", loadRiskPanel);
         $("risk-penalty-status").addEventListener("change", loadRiskPanel);
         $("log-reload").addEventListener("click", loadRiskPanel);
@@ -1214,6 +1334,7 @@
             return;
           }
           await loadOverview();
+          refreshRealnameBadge();
         })().catch(() => {
           setMessage($("account-message"), "网络异常，请刷新页面重试。", "error");
         });

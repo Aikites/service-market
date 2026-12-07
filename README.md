@@ -37,11 +37,13 @@ npm run seed -- --yes --data-dir ./demo-data   # 写到指定目录，不动 dat
 | `/hall` | 发单广场（主订单大厅） |
 | `/orders` | 旧入口，302 到 `/hall` |
 | `/orders/new` | 发布订单 |
-| `/orders/:id` | 订单详情、接单/开始/完成/取消、评价 |
+| `/orders/:id` | 订单详情、接单/开始/完成/取消、评价、转发 |
 | `/my-orders` | 我的发单/我接的单 |
 | `/messages` | 私信 |
-| `/admin.html` | 管理员后台，仅 ADMIN |
+| `/admin.html` | 管理员后台，仅 ADMIN（含实名审核） |
 | `/login`、`/register` | 登录注册 |
+
+v26 起：发单与接单要求实名通过（`/api/auth/realname` 提交、管理员审核），单子与帖子都支持转发计数（`docs/share.md`）。
 
 旧竞标评审接口仍保留：`/api/bids`、`/api/bid-result`、`/api/budget`，页面不再作为主入口；因含预算策略与评标结果，现已仅管理员可读（匿名 401、普通用户 403）。
 
@@ -58,6 +60,9 @@ npm run seed -- --yes --data-dir ./demo-data   # 写到指定目录，不动 dat
 | `REVIEWS_DATA_FILE` | 评价数据文件，默认 `data/reviews.json` |
 | `ADMIN_EMAIL` | 首次启动/注册时引导的管理员邮箱 |
 | `ADMIN_PASSWORD` | 管理员密码，8–72 位；不要提交真实值 |
+| `REALNAME_REQUIRED` | 是否强制实名后才能发单/接单，默认 `1`；测试与临时环境可设 `0` |
+| `REALNAME_SALT` | 身份证号指纹的 HMAC 盐；换盐会让已存指纹全部失效 |
+| `SHARES_DATA_FILE` | 转发记录，默认 `data/shares.json` |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 

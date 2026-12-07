@@ -209,6 +209,8 @@ export function getProfile({ userId, viewerId = null } = {}) {
     name: nameOf(users, id),
     joinedAt: user.createdAt || null,
     status: user.status === 'BANNED' ? 'BANNED' : 'ACTIVE',
+    // 实名只公开「是否通过」这一位：身份证与姓名都在服务端留着，公页放出去就是泄露。
+    realnameVerified: Boolean(user.realname && user.realname.status === 'APPROVED'),
     creditTier: creditTier(id),
     reputation,
     stats: {

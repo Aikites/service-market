@@ -1,6 +1,6 @@
 // src/health.mjs —— 健康检查里的数据自检。
 //
-// /api/health 不只回答「进程还活着」，还要确认 9 个 JSON 数据文件能读、能解析：
+// /api/health 不只回答「进程还活着」，还要确认 10 个 JSON 数据文件能读、能解析：
 //   - 文件不存在 = 尚未写入，按空库处理（首次启动/测试实例都这样）；
 //   - 文件存在但解析失败、结构不合法 = 503，交给 watchdog 记录并停止自动重启。
 // 只返回「哪类数据异常」，不把文件路径或原始内容回给客户端。
@@ -14,6 +14,7 @@ import { readStore as readReviewsStore } from './reviews/store.mjs';
 import { readStore as readRiskStore } from './risk/store.mjs';
 import { readStore as readNotificationsStore } from './notify/store.mjs';
 import { readStore as readSocialStore } from './social/store.mjs';
+import { readStore as readShareStore } from './share/store.mjs';
 
 const READERS = [
   ['auth', readAuthStore],
@@ -25,6 +26,7 @@ const READERS = [
   ['risk', readRiskStore],
   ['notifications', readNotificationsStore],
   ['social', readSocialStore],
+  ['shares', readShareStore],
 ];
 
 export function checkDataHealth() {

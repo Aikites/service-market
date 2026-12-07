@@ -20,6 +20,7 @@ import { handleSocialRoute } from './src/social/routes.mjs';
 import { handleUploadRoute, serveUpload } from './src/uploads/routes.mjs';
 import { collectUploadsGarbage, DEFAULT_INTERVAL_MS as UPLOADS_GC_INTERVAL_MS } from './src/uploads/gc.mjs';
 import { handleNotifyRoute } from './src/notify/routes.mjs';
+import { handleShareRoute } from './src/share/routes.mjs';
 import { checkDataHealth } from './src/health.mjs';
 import { trustedProxies } from './src/net/client-ip.mjs';
 import { isDataError } from './src/storage/data-error.mjs';
@@ -408,6 +409,13 @@ async function handle(req, res) {
   // 认证接口是唯一的写入口；其余路径仍按 T-001 的只读规则处理。
   if (pathname.startsWith('/api/auth/')) {
     const handled = await handleAuthRoute(req, res, pathname);
+    if (handled) return;
+  }
+
+  // 转发：/api/orders/:id/share 与 /api/forum/threads/:id/share 与订单/论坛同前缀，
+  // 必须先于它们匹配，否则会被订单/论坛路由当成未知子路径。
+  if (pathname === '/api/share/counts' || /^\/api\/(orders|forum\/threads)\/[A-Za-z0-9_-]+\/share$/.test(pathname)) {
+    const handled = await handleShareRoute(req, res, pathname, searchParams);
     if (handled) return;
   }
 

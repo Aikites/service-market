@@ -24,6 +24,8 @@ import {
   sessionCookie,
   sessionTokenFromRequest,
 } from './session.mjs';
+import { realnameView, submitRealname } from './realname.mjs';
+import { createRateLimiter } from '../messages/ratelimit.mjs';
 import { mutateStore, readStore } from './store.mjs';
 import { TOKEN_PURPOSE, consumeEmailToken, createEmailToken, verifyEmailToken } from './tokens.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
@@ -468,6 +470,33 @@ async function handleResetPassword(req, res) {
   return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) });
 }
 
+// 实名提交频控：正常用户不会一分钟交三次；脚本拿假号码试校验位会先撞到这里。
+const realnameLimiter = createRateLimiter({
+  burstWindowMs: 60 * 1000,
+  burstLimit: 3,
+  sustainedWindowMs: 60 * 60 * 1000,
+  sustainedLimit: 10,
+  label: '实名认证提交',
+});
+
+async function handleRealnameGet(req, res) {
+  const { user } = await requireUser(req);
+  return sendJson(res, 200, { ok: true, realname: realnameView(user) });
+}
+
+async function handleRealnameSubmit(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  realnameLimiter.assertAllowed(user.id);
+  const body = await readJsonBody(req);
+  const realname = await submitRealname({
+    userId: user.id,
+    name: body.name,
+    idNumber: body.idNumber,
+  });
+  return sendJson(res, 200, { ok: true, realname });
+}
+
 const ROUTES = {
   '/api/auth/register': { POST: handleRegister },
   '/api/auth/login': { POST: handleLogin },
@@ -477,6 +506,7 @@ const ROUTES = {
   '/api/auth/resend-verification': { POST: handleResendVerification },
   '/api/auth/forgot-password': { POST: handleForgotPassword },
   '/api/auth/reset-password': { POST: handleResetPassword },
+  '/api/auth/realname': { GET: handleRealnameGet, POST: handleRealnameSubmit },
 };
 
 // 返回 true 表示该请求已被认证路由接管，false 表示交给 server.js 继续匹配。

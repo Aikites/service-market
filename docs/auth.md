@@ -78,8 +78,11 @@ node server.js
 | POST | `/api/auth/login` | 200 + 新 `Set-Cookie` + `user` | 401 邮箱或密码错误、429 失败限流 |
 | POST | `/api/auth/logout` | 200 `{ ok: true }` + 清 Cookie（幂等） | 403 跨站 Origin |
 | GET | `/api/auth/me` | 200 + `user` + `session.expiresAt` | 401 未登录 |
+| GET | `/api/auth/realname` | 200 + `realname`（状态与掩码） | 401 未登录 |
+| POST | `/api/auth/realname` | 200 + `realname.status=PENDING` | 400 姓名/证件不合法、409 已实名或证件已被占用、429 提交过频 |
 
-`user` 只含 `id`、`email`、`name`、`role`、`createdAt`；**任何响应都不返回 `passwordHash`**。
+`user` 只含 `id`、`email`、`name`、`role`、`createdAt`、`emailVerified`、`realnameStatus`、`realnameMasked`；
+**任何响应都不返回 `passwordHash`，也不返回完整身份证号**。
 
 注册规则：邮箱 trim + 小写（`User@Example.com` 与 `user@example.com` 视为同一邮箱）、最长 254；
 称呼 2–30 字；密码 8–72 位，拒绝常见弱口令、纯数字、单字符重复、与邮箱前缀相同；
@@ -134,6 +137,20 @@ sm_session=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800
 - 重置密码后吊销该用户全部会话，并写站内 `PASSWORD_CHANGED` 通知 + 一封确认邮件；
 - 未配 `SMTP_HOST` 时邮件只写 `data/outbox`（接口照常成功），线上必须按 `docs/runbook.md` §2.2 配好；
 - 验证状态只用于展示与提醒，不强制拦截发单/回帖——避免存量账号被一刀切锁死。
+
+### 6.2 实名认证（v26）
+
+发单与接单要求实名通过，这是本站唯一会拦业务动作的账号状态。
+
+- 状态机：`NONE → PENDING → APPROVED / REJECTED`；被驳回可重新提交（回到 `PENDING`）；
+- 校验全在本地：18 位格式、省份码、出生日期、GB 11643 校验位、年满 18 周岁；
+- **身份证号不落盘**：只存 `idMasked`（前 3 后 4）与 `idHash`（HMAC-SHA256，盐为 `REALNAME_SALT`）；
+- 一证一号：其它账号已有同 `idHash` 的 `PENDING/APPROVED` 记录时返回 409；
+- 审核只能由管理员做：`GET /api/admin/realnames?status=`、`POST /api/admin/realnames/:id { action, note }`，
+  驳回必须写原因，通知类型为 `REALNAME_APPROVED` / `REALNAME_REJECTED`；
+- 门禁在服务层（`createOrder` / `claimOrder` 调 `assertRealnameAllowed`），绕开页面也拦得住；
+- 管理员不受门禁限制；`REALNAME_REQUIRED=0` 可整体关闭（测试用例与临时环境用，线上保持开启）；
+- 公开主页只暴露 `realnameVerified` 一位，没有姓名与证件信息。
 
 ## 7. 回滚
 

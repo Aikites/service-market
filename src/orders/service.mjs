@@ -14,6 +14,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { HttpError } from '../auth/http.mjs';
+import { assertRealnameAllowed } from '../auth/realname.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { CATEGORIES, categoryHint, categoryLabel, inferCategory } from './categories.mjs';
@@ -462,6 +463,8 @@ export async function getOrder({ orderId, viewerId = null, includeDeleted = fals
 
 export async function createOrder({ buyerId, body }) {
   if (typeof buyerId !== 'string' || !buyerId) throw new HttpError(401, '未登录');
+  // 实名门禁：没有通过实名认证不能发单（管理员除外，可用 REALNAME_REQUIRED=0 整体关闭）。
+  assertRealnameAllowed(buyerId);
   const data = validateCreateOrder(body);
   const images = normalizeOrderImages(body && body.images, { userId: buyerId }) || [];
   await sweepExpiredOrders();
@@ -503,6 +506,8 @@ export async function createOrder({ buyerId, body }) {
 export async function claimOrder({ orderId, userId }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  // 接单同样要实名：没实名的人不能接单，也不能靠接单绕过发单的门槛。
+  assertRealnameAllowed(userId);
   await sweepExpiredOrders();
 
   const updated = await mutateStore((store) => {
