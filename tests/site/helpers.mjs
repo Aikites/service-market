@@ -38,6 +38,7 @@ export async function startServer(extraEnv = {}) {
     NOTIFICATIONS_DATA_FILE: join(dir, 'notifications.json'),
     SOCIAL_DATA_FILE: join(dir, 'social.json'),
     SHARES_DATA_FILE: join(dir, 'shares.json'),
+    PROFILES_DATA_FILE: join(dir, 'profiles.json'),
     // 老用例只关心交易规则本身，实名门禁另有 tests/site/realname.test.mjs 专门覆盖。
     // 需要门禁的用例在 startServer({ REALNAME_REQUIRED: '1' }) 里显式打开。
     REALNAME_REQUIRED: '0',

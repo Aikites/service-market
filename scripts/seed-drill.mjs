@@ -37,6 +37,7 @@ import {
 import { readStore as readOrders } from '../src/orders/store.mjs';
 import { submitReview } from '../src/reviews/service.mjs';
 import { readStore as readReviews } from '../src/reviews/store.mjs';
+import { appearanceOf, updateAppearance } from '../src/profile/service.mjs';
 import { saveImage } from '../src/uploads/service.mjs';
 import { makeIdNumber } from './lib/uniq-id.mjs';
 
@@ -67,6 +68,7 @@ if (dataDir) {
     ['RISK_DATA_FILE', 'risk.json'],
     ['NOTIFICATIONS_DATA_FILE', 'notifications.json'],
     ['SOCIAL_DATA_FILE', 'social.json'],
+    ['PROFILES_DATA_FILE', 'profiles.json'],
     ['UPLOAD_INDEX_FILE', 'uploads-index.json'],
   ]) {
     process.env[key] = join(dir, file);
@@ -83,6 +85,7 @@ const stats = {
   reset: 0,
   verified: 0,
   realnames: 0,
+  appearances: 0,
   orders: 0,
   proofs: 0,
   reviews: 0,
@@ -105,10 +108,14 @@ const ACCOUNTS = [
     note: '主演示号（真实邮箱，可收验证/找回密码信）',
     realName: '林晏',
     idSeq: '911',
+    // 主演示号用一张自定义封面，展示「自己设计的背景」；其余账号用预设主题。
+    theme: 'CUSTOM',
+    cover: true,
+    bio: '白天上班，晚上接单跑腿。浦东一带，两小时能到。',
   },
-  { key: 'buyer2', email: 'buyer2@drill.example', name: '演习买家·周', verified: true, realName: '周岚', idSeq: '912' },
-  { key: 'runner1', email: 'runner1@drill.example', name: '演习服务商·陈', verified: true, realName: '陈牧', idSeq: '913' },
-  { key: 'runner2', email: 'runner2@drill.example', name: '演习服务商·吴', verified: true, realName: '吴桐', idSeq: '914' },
+  { key: 'buyer2', email: 'buyer2@drill.example', name: '演习买家·周', verified: true, realName: '周岚', idSeq: '912', theme: 'sunset', bio: '周末帮人排队、取号、代买，陆家嘴附近。' },
+  { key: 'runner1', email: 'runner1@drill.example', name: '演习服务商·陈', verified: true, realName: '陈牧', idSeq: '913', theme: 'ocean', bio: '跑腿五年，熟悉浦东每一条小路。' },
+  { key: 'runner2', email: 'runner2@drill.example', name: '演习服务商·吴', verified: true, realName: '吴桐', idSeq: '914', theme: 'forest', bio: '搬家、装卸、代驾，按小时算。' },
   {
     key: 'newbie',
     email: 'newbie@drill.example',
@@ -244,6 +251,20 @@ async function ensureRealname(account, userId) {
   return true;
 }
 
+// 主页装扮：给演示账号一套能看的皮肤，新账号保持默认（用来对比「没装扮」的样子）。
+async function ensureAppearance(account, userId) {
+  if (!account.theme) return false;
+  const current = appearanceOf(userId);
+  const targetTheme = account.cover ? 'CUSTOM' : account.theme;
+  if (current.customized && current.theme === targetTheme && current.bio === (account.bio || '')) return false;
+
+  const body = { theme: targetTheme, bio: account.bio || '', overlay: 0.32 };
+  if (account.cover) body.coverUrl = uploadPhoto(userId, '主页封面');
+  await updateAppearance({ userId, body });
+  stats.appearances += 1;
+  return true;
+}
+
 async function markVerified(userId) {
   const user = readAuth().users.find((item) => item.id === userId);
   if (!user || user.emailVerifiedAt) return false;
@@ -373,6 +394,7 @@ async function run() {
     if (!result.created) stats.skipped += 1;
     if (account.verified) await markVerified(result.id);
     await ensureRealname(account, result.id);
+    await ensureAppearance(account, result.id);
   }
   const created = [];
   for (const plan of ORDER_PLAN) {
@@ -515,7 +537,7 @@ if (!confirmed) {
   for (const account of ACCOUNTS) {
     console.log(
       `    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '邮箱已验证' : '邮箱未验证'}  ` +
-        `${account.realName ? '已实名' : '未实名'}`
+        `${account.realName ? '已实名' : '未实名'}  ${account.theme ? (account.cover ? '自定义封面' : account.theme + ' 主题') : '默认皮肤'}`
     );
   }
   console.log(`  订单 ${ORDER_PLAN.length} 笔（待接 3 / 已接单 1 / 服务中 1 / 已完成 1 / 已取消 1）`);
@@ -532,10 +554,13 @@ try {
   console.log('演习数据就绪：');
   console.log('  账号（口令统一 ' + DRILL_PASSWORD + '）');
   for (const account of ACCOUNTS) {
-    console.log(`    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '已验证' : '未验证'}`);
+    console.log(
+      `    ${account.email.padEnd(26)} ${account.name}  ${account.verified ? '已验证' : '未验证'}  ` +
+        `${account.theme ? (account.cover ? '自定义封面' : account.theme + ' 主题') : '默认皮肤'}`
+    );
   }
   console.log(
-    `  新增 用户 ${stats.users}、实名 ${stats.realnames}、订单 ${stats.orders}、凭证 ${stats.proofs}、评价 ${stats.reviews}、` +
+    `  新增 用户 ${stats.users}、实名 ${stats.realnames}、装扮 ${stats.appearances}、订单 ${stats.orders}、凭证 ${stats.proofs}、评价 ${stats.reviews}、` +
       `帖子 ${stats.threads}、回复 ${stats.replies}、私信 ${stats.messages}`
   );
   if (stats.reset) console.log(`  重置口令 ${stats.reset} 个已存在的演习账号`);

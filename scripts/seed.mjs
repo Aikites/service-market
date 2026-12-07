@@ -60,6 +60,7 @@ if (dataDir) {
     ['RISK_DATA_FILE', 'risk.json'],
     ['NOTIFICATIONS_DATA_FILE', 'notifications.json'],
     ['SOCIAL_DATA_FILE', 'social.json'],
+    ['PROFILES_DATA_FILE', 'profiles.json'],
   ]) {
     process.env[key] = join(dir, file);
   }

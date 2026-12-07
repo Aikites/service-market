@@ -87,7 +87,7 @@ describe('演习数据种子', () => {
     const target = join(dir, 'drill');
     const first = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
     expect(first.status).toBe(0);
-    expect(first.stdout).toContain('用户 5、实名 4、订单 7');
+    expect(first.stdout).toContain('用户 5、实名 4、装扮 4、订单 7');
 
     const users = readJson(join(target, 'auth.json')).users;
     expect(users).toHaveLength(5);
@@ -103,9 +103,16 @@ describe('演习数据种子', () => {
     expect(orders.find((order) => order.status === 'IN_PROGRESS').proofs).toHaveLength(1);
     expect(orders.filter((order) => (order.images || []).length > 0)).toHaveLength(1);
 
-    // 两张图都真实落盘（发单附图 + 服务凭证），且是合法 PNG
+    // 三张图都真实落盘（发单附图 + 服务凭证 + 主演示号的主页封面），且是合法 PNG
     const images = readdirSync(join(target, 'uploads')).filter((name) => name.endsWith('.png'));
-    expect(images).toHaveLength(2);
+    expect(images).toHaveLength(3);
+
+    // 装扮：4 个账号有皮肤，主演示号是自定义封面，新人保持默认
+    const profiles = readJson(join(target, 'profiles.json')).profiles;
+    expect(profiles).toHaveLength(4);
+    const main = profiles.find((row) => row.theme === 'CUSTOM');
+    expect(main.coverUrl).toMatch(/^\/uploads\/[A-Za-z0-9_-]+\.png$/);
+    expect(profiles.some((row) => row.bio.includes('浦东'))).toBe(true);
 
     expect(readJson(join(target, 'reviews.json')).reviews).toHaveLength(2);
     expect(readJson(join(target, 'forum.json')).threads.filter((t) => t.status === 'PUBLISHED')).toHaveLength(2);
@@ -113,7 +120,7 @@ describe('演习数据种子', () => {
 
     const second = runTool('seed-drill.mjs', ['--yes', '--data-dir', target]);
     expect(second.status).toBe(0);
-    expect(second.stdout).toContain('新增 用户 0、实名 0、订单 0');
+    expect(second.stdout).toContain('新增 用户 0、实名 0、装扮 0、订单 0');
     expect(readJson(join(target, 'orders.json')).orders).toHaveLength(7);
   }, 30000);
 });

@@ -5,6 +5,7 @@
 //   GET  /api/orders/:id/reviews       该订单的双方评价（公开）
 //   GET  /api/users/reputation?ids=a,b 批量信用（列表页用，最多 200 个）
 //   GET  /api/users/:id/reputation     单个用户信用
+//   GET  /api/users/:id/reviews        该用户收到的评价（主页用，公开）
 //
 // 注意：这批路由必须挂在 /api/orders 的订单路由之前，
 // 否则订单路由的「只读闸门」会把 POST /review 挡成 405。
@@ -12,7 +13,7 @@
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireUser } from '../auth/middleware.mjs';
 import { isDataError } from '../storage/data-error.mjs';
-import { reputationOf, reputationsOf, reviewsOfOrder, submitReview } from './service.mjs';
+import { reputationOf, reputationsOf, reviewsOfOrder, reviewsOfUser, submitReview } from './service.mjs';
 
 const ID = '([A-Za-z0-9_-]{1,64})';
 
@@ -21,6 +22,7 @@ const ROUTES = [
   { method: 'GET', pattern: new RegExp(`^/api/orders/${ID}/reviews$`), handle: handleList },
   { method: 'GET', pattern: /^\/api\/users\/reputation$/, handle: handleBatch },
   { method: 'GET', pattern: new RegExp(`^/api/users/${ID}/reputation$`), handle: handleOne },
+  { method: 'GET', pattern: new RegExp(`^/api/users/${ID}/reviews$`), handle: handleUserReviews },
 ];
 
 async function handleSubmit(req, res, ctx) {
@@ -39,6 +41,14 @@ async function handleSubmit(req, res, ctx) {
 async function handleList(req, res, ctx) {
   const reviews = reviewsOfOrder(ctx.match[1]);
   return sendJson(res, 200, { ok: true, reviews });
+}
+
+async function handleUserReviews(req, res, ctx) {
+  const result = reviewsOfUser(ctx.match[1], {
+    limit: ctx.searchParams.get('limit'),
+    offset: ctx.searchParams.get('offset'),
+  });
+  return sendJson(res, 200, { ok: true, ...result });
 }
 
 async function handleBatch(req, res, ctx) {

@@ -107,6 +107,32 @@ export function reputationOf(userId) {
   return { userId: id, ...summarize(countable(store.reviews.filter((review) => review.toId === id))) };
 }
 
+// 某个用户收到的评价（主页「评价」页签）。只列对外可见的：刷单被作废的不展示。
+export function reviewsOfUser(userId, { limit = 20, offset = 0 } = {}) {
+  const id = assertUserId(userId);
+  const parsedLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 50);
+  const parsedOffset = Math.max(Number.parseInt(offset, 10) || 0, 0);
+
+  const store = readStore();
+  const received = store.reviews
+    .filter((review) => review.toId === id && !review.voidedAt)
+    .sort((a, b) => {
+      const diff = String(b.createdAt).localeCompare(String(a.createdAt));
+      return diff !== 0 ? diff : String(b.id).localeCompare(String(a.id));
+    });
+
+  const users = userDirectory();
+  const page = received.slice(parsedOffset, parsedOffset + parsedLimit);
+  return {
+    total: received.length,
+    offset: parsedOffset,
+    limit: parsedLimit,
+    hasMore: parsedOffset + page.length < received.length,
+    summary: summarize(countable(received)),
+    items: page.map((review) => publicReview(review, users)),
+  };
+}
+
 // 列表页批量取信用：一次读盘算出多个人的结果，避免每个订单发一次请求。
 export function reputationsOf(userIds = []) {
   const wanted = Array.from(new Set((Array.isArray(userIds) ? userIds : []).filter((id) => typeof id === 'string' && id))).slice(0, 200);

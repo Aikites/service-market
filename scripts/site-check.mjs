@@ -136,6 +136,7 @@ function client(base) {
     getRaw: (pathname, headers) => request(pathname, { headers, raw: true }),
     post: (pathname, body, cookie, headers) => request(pathname, { method: 'POST', body, cookie, headers }),
     patch: (pathname, body, cookie) => request(pathname, { method: 'PATCH', body, cookie }),
+    put: (pathname, body, cookie) => request(pathname, { method: 'PUT', body, cookie }),
     del: (pathname, cookie) => request(pathname, { method: 'DELETE', cookie }),
     delBody: (pathname, body, cookie) => request(pathname, { method: 'DELETE', body, cookie }),
   };
@@ -315,6 +316,37 @@ async function main() {
       expect(!('role' in self.payload.profile), '登录资料仍含 role');
       expect(Boolean(self.payload.profile.creditTier), '缺少 creditTier');
       return 'role 已移除';
+    });
+
+    await check('主页装扮：默认主题、保存与公开可见', async () => {
+      const initial = await api.get('/api/profile/appearance', state.buyer.cookie);
+      expect(initial.status === 200, `读取外观 ${initial.status}`);
+      expect(initial.payload.appearance.customized === false, '新账号不该是已装扮');
+      const themes = initial.payload.themes || [];
+      expect(themes.length >= 6, `主题只有 ${themes.length} 套`);
+
+      const upload = await api.post('/api/uploads/image', { data: PNG_BASE64 }, state.buyer.cookie);
+      expect(upload.status === 201, `背景图上传 ${upload.status}`);
+      const cover = upload.payload.url;
+
+      const stolen = await api.put('/api/profile/appearance', { theme: 'CUSTOM', coverUrl: cover }, state.stranger.cookie);
+      expect(stolen.status === 400, `别人拿同一张图当背景 ${stolen.status}`);
+
+      const saved = await api.put(
+        '/api/profile/appearance',
+        { theme: 'CUSTOM', coverUrl: cover, accent: '#ff8800', bio: '巡检签名', overlay: 0.3 },
+        state.buyer.cookie
+      );
+      expect(saved.status === 200, `保存外观 ${saved.status}: ${JSON.stringify(saved.payload)}`);
+      expect(saved.payload.appearance.bio === '巡检签名', '签名没保存');
+
+      const profile = await api.get(`/api/users/${state.buyer.id}/profile`);
+      expect(profile.payload.profile.appearance.coverUrl === cover, '公开主页没带背景图');
+      expect(profile.payload.profile.bio === '巡检签名', '公开主页没带签名');
+
+      const reset = await api.del('/api/profile/appearance', state.buyer.cookie);
+      expect(reset.status === 200 && reset.payload.appearance.customized === false, '恢复默认失败');
+      return `${themes.length} 套主题，自定义背景可用`;
     });
 
     await check('上传 PNG 并取回（nosniff）', async () => {

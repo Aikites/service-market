@@ -21,6 +21,7 @@ import { handleUploadRoute, serveUpload } from './src/uploads/routes.mjs';
 import { collectUploadsGarbage, DEFAULT_INTERVAL_MS as UPLOADS_GC_INTERVAL_MS } from './src/uploads/gc.mjs';
 import { handleNotifyRoute } from './src/notify/routes.mjs';
 import { handleShareRoute } from './src/share/routes.mjs';
+import { handleProfileRoute } from './src/profile/routes.mjs';
 import { checkDataHealth } from './src/health.mjs';
 import { trustedProxies } from './src/net/client-ip.mjs';
 import { isDataError } from './src/storage/data-error.mjs';
@@ -428,6 +429,12 @@ async function handle(req, res) {
   // 风控：/api/risk/* 与 /api/users/:id/status，含 POST 申诉，先于只读闸门。
   if (pathname.startsWith('/api/risk/') || pathname.startsWith('/api/users/')) {
     const handled = await handleRiskRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
+  // 主页装扮：三个方法都要登录，必须在只读闸门之前。
+  if (pathname.startsWith('/api/profile/')) {
+    const handled = await handleProfileRoute(req, res, pathname);
     if (handled) return;
   }
 

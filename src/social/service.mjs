@@ -3,7 +3,7 @@
 // 口径：
 //   - 关注是单向的，重复关注幂等，再调一次取关；
 //   - 不能关注自己、不能关注不存在的账号、被封禁账号不可被关注；
-//   - 个人主页公开：昵称、加入时间、信用档位、统计、最近帖子；**不返回邮箱、IP、处罚明细**；
+//   - 个人主页公开：昵称、签名、装扮、加入时间、信用档位、统计、最近帖子；**不返回邮箱、IP、处罚明细**；
 //   - 动态流 = 关注的人 + 自己的帖子，按时间倒序；没有关注时回全站热门并标 fallback；
 //   - 关注数与频率都有闸：social.json 每次关注整份重写，不限制就是写放大入口。
 
@@ -11,6 +11,7 @@ import { HttpError } from '../auth/http.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
 import { THREAD_STATUS, readStore as readForumStore } from '../forum/store.mjs';
 import { createRateLimiter } from '../messages/ratelimit.mjs';
+import { publicAppearanceOf } from '../profile/service.mjs';
 import { reputationOf } from '../reviews/service.mjs';
 import { creditTier } from '../risk/service.mjs';
 import { mutateStore, readStore } from './store.mjs';
@@ -201,6 +202,8 @@ export function getProfile({ userId, viewerId = null } = {}) {
 
   const counts = followState({ followerId: viewerId || '', followeeId: id });
   const reputation = reputationOf(id);
+  // 装扮是公开信息（别人打开你的主页也要看到同一张封面），但只有本人能改。
+  const appearance = publicAppearanceOf(id);
 
   // 不下发 role：公开资料页对匿名访客也开放，管理员账号的 role 等于
   // 把「谁是站内权限最高的人」标出来。本人的角色仍可从 /api/auth/me 拿到。
@@ -211,6 +214,9 @@ export function getProfile({ userId, viewerId = null } = {}) {
     status: user.status === 'BANNED' ? 'BANNED' : 'ACTIVE',
     // 实名只公开「是否通过」这一位：身份证与姓名都在服务端留着，公页放出去就是泄露。
     realnameVerified: Boolean(user.realname && user.realname.status === 'APPROVED'),
+    // 个性签名与主页装扮：前端据此渲染封面、强调色与头像。
+    bio: appearance.bio,
+    appearance,
     creditTier: creditTier(id),
     reputation,
     stats: {
