@@ -108,8 +108,10 @@ SITE_ORIGIN=http://175.24.207.162:9022
 
 线上 `start-site.sh`、`run-site.sh`、`watchdog.sh` 都 `source ~/site.env`，变量只写在这一处（权限 600）。
 
-之前三个脚本各写一遍，`watchdog.sh` 少带 `AUTH_DATA_FILE`——一旦 watchdog 在半夜接管，站点会用默认路径
-去读 auth.json，表现为「账号全没了」。现在改完 `site.env` 执行 `bash ~/run-site.sh` 即可；watchdog 拉起时也带同一份配置。
+之前三个脚本各写一遍，`watchdog.sh` 只带 `HOST/PORT/NODE_ENV`——半夜被 watchdog 接管一次，
+`SITE_ORIGIN`（以及后来加的 SMTP_*）就悄悄消失了，Host 头劫持的修复等于自动撤销。
+（`AUTH_DATA_FILE` 靠 cwd 落到同一个 `app/data/auth.json`，所以没出事，但依赖 cwd 本身就脆。）
+现在改完 `site.env` 执行 `bash ~/run-site.sh` 即可；watchdog 拉起时也带同一份配置。
 
 ### 2.3.2 历史账号的 `status` 字段
 
