@@ -329,7 +329,8 @@
           area.focus();
         }
 
-        async function loadThread() {          const response = await fetch(
+        async function loadThread() {
+          const response = await fetch(
             "/api/forum/threads/" + encodeURIComponent(threadId) + "?page=" + page,
             { headers: { accept: "application/json" } }
           );
@@ -339,8 +340,34 @@
           renderReplies(payload.replies);
         }
 
+        // 帖子不存在 / 已删除时，别让页面停在「正在加载…」还摆着赞和回复框：
+        // 收掉操作区和两个回复区块，只留一句说明和返回板块的链接。
+        function renderMissing() {
+          document.title = "帖子不存在 · 论坛";
+          $("thread-title").textContent = "帖子不存在或已删除";
+          $("thread-meta").textContent = "可能已被作者删除，或链接有误。";
+          $("thread-content").textContent = "";
+          $("thread-images").classList.add("hidden");
+          $("like").classList.add("hidden");
+          const share = document.querySelector(".share-slot");
+          if (share) share.classList.add("hidden");
+          const repliesPanel = $("replies").closest("section");
+          if (repliesPanel) repliesPanel.classList.add("hidden");
+          const replyPanel = $("reply-form").closest("section");
+          if (replyPanel) replyPanel.classList.add("hidden");
+        }
+
+        function handleLoadError(error) {
+          const text = (error && error.message) || "帖子加载失败";
+          if (/不存在|已删除|404/.test(text)) {
+            renderMissing();
+            return;
+          }
+          setMessage(text, "error");
+        }
+
         function reload() {
-          loadThread().catch((error) => setMessage(error.message, "error"));
+          loadThread().catch(handleLoadError);
         }
 
         async function refreshAuth() {
@@ -478,9 +505,7 @@
 
         refreshAuth().then(function () {
           return loadThread();
-        }).catch(function (error) {
-          setMessage(error.message, "error");
-        });
+        }).catch(handleLoadError);
       })();
     </script>
   <script src="/assets/share.js" defer></script>
