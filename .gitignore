@@ -48,3 +48,6 @@ deploy/
 
 # 本地 tunnel 二进制，不入库
 cloudflared.exe
+
+# 交付文档，含演示账号明文口令：仅本地/内部交付使用，禁止入库
+docs/账号与访问地址.md

@@ -231,8 +231,23 @@
     if (document.visibilityState === "visible") load();
   });
 
-  load();
-  timer = setInterval(function () {
-    if (document.visibilityState === "visible") load();
-  }, POLL_MS);
+  // 只在确认已登录后才启动：匿名页面拉 /api/notifications 必然 401，
+  // 控制台会多一条红色错误，也会白花一次请求（旧逻辑是拿到 401 才停）。
+  function boot() {
+    load();
+    timer = setInterval(function () {
+      if (document.visibilityState === "visible") load();
+    }, POLL_MS);
+  }
+
+  var nav = window.AppNav;
+  if (nav && nav.ready && typeof nav.ready.then === "function") {
+    nav.ready.then(function (user) {
+      if (user) boot();
+      else stop();
+    });
+  } else {
+    // 没有导航脚本的页面（理论上不会有铃铛）按原逻辑试一次。
+    boot();
+  }
 })();

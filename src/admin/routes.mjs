@@ -11,6 +11,7 @@
 //   GET    /api/admin/reports           举报列表（默认待处理）
 //   POST   /api/admin/reports/:id/handle 处置举报 { action: RESOLVE|DISMISS, note }
 //   POST   /api/admin/users/:id/ban     封禁/解封用户 { banned, reason }
+//   POST   /api/admin/users/:id/purge   注销冷静期届满后匿名化清理账号
 //   GET    /api/admin/orders/:id        单笔订单留档（含已删除，纠纷举证用）
 //   POST   /api/admin/orders/:id/breach 判定违约 { responsibility: BUYER|PROVIDER, note }
 //   GET    /api/admin/risk              风控总览（今日命中 / 待处理申诉 / 待复核标记）
@@ -31,6 +32,7 @@
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireAdmin } from '../auth/middleware.mjs';
 import { listRealnames, reviewRealname } from '../auth/realname.mjs';
+import { isPurgeDue, purgeAccount } from '../auth/purge.mjs';
 import { revokeUserSessions } from '../auth/session.mjs';
 import { mutateStore as mutateAuthStore, readStore as readAuthStore } from '../auth/store.mjs';
 import { deleteThreadAsAdmin, hideThreadsOfAuthor, setThreadPinned } from '../forum/service.mjs';
@@ -58,7 +60,6 @@ import { isDataError } from '../storage/data-error.mjs';
 
 const ID = '([A-Za-z0-9_-]{1,64})';
 const ROLES = ['USER', 'ADMIN'];
-const THREAD_DELETED = 'DELETED';
 const THREAD_PUBLISHED = 'PUBLISHED';
 
 // 分页参数夹取：非法值退回默认，避免 NaN 传进 slice。
@@ -92,6 +93,7 @@ async function handleOverview(req, res) {
   const deletedOrders = (await listOrders({ status: 'DELETED' })).length;
 
   const publishedThreads = forum.threads.filter((thread) => thread.status === THREAD_PUBLISHED);
+  const deletionPending = auth.users.filter((user) => user.status !== 'DELETED' && user.deletionScheduledAt);
 
   return sendJson(res, 200, {
     ok: true,
@@ -99,6 +101,8 @@ async function handleOverview(req, res) {
       total: auth.users.length,
       admins: auth.users.filter((user) => user.role === 'ADMIN').length,
       activeSessions: auth.sessions.length,
+      deletionPending: deletionPending.length,
+      deletionDue: deletionPending.filter((user) => isPurgeDue(user)).length,
     },
     forum: {
       boards: forum.boards.length,
@@ -141,8 +145,11 @@ async function handleUsers(req, res) {
       email: user.email,
       name: user.name,
       role: user.role,
-      status: user.status === 'BANNED' ? 'BANNED' : 'ACTIVE',
+      status: user.status === 'BANNED' || user.status === 'DELETED' ? user.status : 'ACTIVE',
       banReason: user.banReason || null,
+      deletionRequestedAt: user.deletionRequestedAt || null,
+      deletionScheduledAt: user.deletionScheduledAt || null,
+      deletionCompletedAt: user.deletionCompletedAt || null,
       createdAt: user.createdAt,
       threadCount: threadCounts.get(user.id) || 0,
       orderCount: orderCounts.get(user.id) || 0,
@@ -288,7 +295,9 @@ async function handleReports(req, res, ctx) {
       targetName:
         report.kind === 'USER'
           ? userNames.get(report.targetId) || '已注销用户'
-          : threadTitles.get(report.targetId) || (report.context && report.context.title) || '帖子已删除',
+          : threadTitles.get(report.targetId) ||
+            (report.context && report.context.title) ||
+            (report.kind === 'ORDER' ? '订单已删除' : '帖子已删除'),
     })),
   });
 }
@@ -520,6 +529,13 @@ async function handleRealnameList(req, res, ctx) {
   return sendJson(res, 200, { ok: true, ...result });
 }
 
+async function handleUserPurge(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user: me } = await requireAdmin(req);
+  const result = await purgeAccount({ userId: ctx.match[1], actorId: me.id });
+  return sendJson(res, 200, { ok: true, ...result });
+}
+
 async function handleRealnameReview(req, res, ctx) {
   assertSameOrigin(req);
   const { user } = await requireAdmin(req);
@@ -555,6 +571,7 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/reports$/, handle: handleReports },
   { method: 'POST', pattern: new RegExp(`^/api/admin/reports/${ID}/handle$`), handle: handleReportAction },
   { method: 'POST', pattern: new RegExp(`^/api/admin/users/${ID}/ban$`), handle: handleUserBan },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/users/${ID}/purge$`), handle: handleUserPurge },
   { method: 'GET', pattern: new RegExp(`^/api/admin/orders/${ID}$`), handle: handleOrderArchive },
   { method: 'POST', pattern: new RegExp(`^/api/admin/orders/${ID}/breach$`), handle: handleOrderBreach },
   { method: 'GET', pattern: /^\/api\/admin\/risk$/, handle: handleRiskOverview },

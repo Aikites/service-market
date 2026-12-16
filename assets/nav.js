@@ -29,6 +29,7 @@
     user: '<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20a7.2 7.2 0 0 1 14.4 0"/>',
     shield:
       '<path d="M12 3.2 19 6v5.8c0 3.9-2.8 6.6-7 8.9-4.2-2.3-7-5-7-8.9V6l7-2.8Z"/><path d="m9.2 12 2 2 3.6-3.6"/>',
+    bookmark: '<path d="M6.4 4h11.2a.9.9 0 0 1 .9.9V21L12 17l-6.5 4V4.9a.9.9 0 0 1 .9-.9Z"/>',
     chevron: '<path d="m14.5 6-6 6 6 6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   };
@@ -55,6 +56,7 @@
       label: "我的",
       items: [
         { key: "profile", label: "我的主页", href: "/profile", icon: "user" },
+        { key: "favorites", label: "我的收藏", href: "/favorites", icon: "bookmark" },
         { key: "admin", label: "管理台", href: "/admin.html", icon: "shield", adminOnly: true },
       ],
     },
@@ -74,12 +76,6 @@
     );
   }
 
-  function escapeHtml(value) {
-    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
-    });
-  }
-
   // 当前页 → 菜单 key。订单详情、他人主页等「不属于任何入口」的页面不高亮，避免误导。
   // 注意：站点根路径 "/" 服务的是论坛首页（T-005 起），发单广场在 /hall。
   function activeKey(user) {
@@ -91,6 +87,7 @@
     if (pathname.indexOf("/forum") === 0) return "forum";
     if (pathname.indexOf("/feed") === 0) return "feed";
     if (pathname.indexOf("/messages") === 0) return "messages";
+    if (pathname.indexOf("/favorites") === 0) return "favorites";
     if (pathname.indexOf("/admin") === 0) return "admin";
     if (pathname.indexOf("/u/") === 0) {
       var id = "";
@@ -318,6 +315,11 @@
 
   function applyAuth(user) {
     me = user;
+    // 登录态切换时先清掉旧轮询，避免退出登录后定时器还在跑、或重复挂多个定时器。
+    if (unreadTimer) {
+      window.clearInterval(unreadTimer);
+      unreadTimer = null;
+    }
     var adminLink = aside.querySelector('.appnav-link[data-key="admin"]');
     if (adminLink) adminLink.hidden = !(user && user.role === "ADMIN");
 
@@ -390,20 +392,25 @@
     if (!document.hidden && me) refreshUnread();
   });
 
-  fetch("/api/auth/me", { headers: { accept: "application/json" }, cache: "no-store" })
+  // 登录态只问一次：结果同时喂给导航、notify.js 和页面脚本（window.AppNav.ready）。
+  var authReady = fetch("/api/auth/me", { headers: { accept: "application/json" }, cache: "no-store" })
     .then(function (response) {
-      if (!response.ok) return null;
-      return response.json();
-    })
-    .then(function (payload) {
-      applyAuth(payload && payload.user ? payload.user : null);
+      // 401 表示「带着 Cookie 但会话已失效」（过期/被吊销/被封禁），按未登录处理。
+      return response.ok ? response.json() : null;
     })
     .catch(function () {
-      applyAuth(null);
+      return null;
+    })
+    .then(function (payload) {
+      var user = payload && payload.user ? payload.user : null;
+      applyAuth(user);
+      document.documentElement.dataset.auth = user ? "1" : "0";
+      return user;
     });
 
   // 页面脚本想主动刷新角标时可用（换页后未读变化）。
   window.AppNav = {
+    ready: authReady,
     refreshUnread: refreshUnread,
     currentUser: function () {
       return me;

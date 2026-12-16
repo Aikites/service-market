@@ -146,7 +146,7 @@ node scripts/backup.mjs --dry-run                  # 确认 9 份 JSON + uploads
 ## 4. 备份与恢复
 
 ```bash
-node scripts/backup.mjs                 # 归档 9 份 JSON + uploads/ + manifest.json
+node scripts/backup.mjs                 # 归档 12 份 JSON + uploads/ + manifest.json
 node scripts/backup.mjs --dry-run       # 只看清单，不写文件
 node scripts/backup.mjs --keep 30       # 保留 30 份（默认 10）
 ```
@@ -163,11 +163,21 @@ cd $APP && HOST=0.0.0.0 PORT=9022 TRUST_PROXY=1 node server.js
 curl -s http://127.0.0.1:9022/api/health
 ```
 
+## 4.1 注销申请到期处理
+
+- 用户提交注销后有 **30 天冷静期**（个人中心「账号安全」可随时撤销）；期间后台只显示「注销中」，不提供清理按钮。
+- 冷静期届满后（`deletionScheduledAt <= 当前时间`）：
+  1. 后台 `/admin.html` →「用户」：状态列显示「注销中」，操作列出现 **「完成注销清理」**，确认后调用 `POST /api/admin/users/:id/purge`；
+  2. 或在服务器上批量：`node scripts/purge-accounts.mjs` 先预览到期名单，`--yes` 会先调用 `scripts/backup.mjs` 备份再逐个清理（线上在 `~/app` 下用 `~/runtime/node/bin/node`，环境变量沿用 `~/site.env`）。
+- 「清理」是**匿名化**：邮箱改为 `deleted-<userId>@deleted.invalid`、称呼「已注销用户」、密码作废、实名 / 主页装扮 / 关注 / 收藏清除、会话吊销、状态置 `DELETED`；订单、帖子、评价、保证金流水保留用于对账与举证；原邮箱随即释放，可重新注册。
+- 管理员账号不能直接清理（需先降为普通用户）；不要直接手改 `auth.json` 删用户，否则帖子 / 订单 / 支付会留下悬空引用。
+- 概览页「待处理注销」显示待办数量与已到期数量，作为每日巡检的入口。
+
 ## 5. 发布前的闸门
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 47 文件 / 178 项
+npx vitest run                 # 71 文件 / 279 项
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——

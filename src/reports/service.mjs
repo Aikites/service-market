@@ -1,7 +1,7 @@
 // src/reports/service.mjs —— 举报业务逻辑（不碰 HTTP，只抛 HttpError）。
 //
 // 规则：
-//   - kind 只支持 THREAD（帖子）与 USER（用户/私信骚扰）；
+//   - kind 支持 THREAD（帖子）、USER（用户/私信骚扰）、ORDER（订单纠纷）；
 //   - 理由 2–200 字，必须填写；
 //   - 同一举报人对同一目标只保留一条待处理举报，重复提交返回 409；
 //   - 举报有独立限流（60 秒 5 次 / 1 小时 20 次），防止脚本刷量；
@@ -15,7 +15,7 @@ import { REPORT_STATUS, mutateStore, newId, readStore } from './store.mjs';
 
 export const REASON_MIN = 2;
 export const REASON_MAX = 200;
-export const KINDS = ['THREAD', 'USER'];
+export const KINDS = ['THREAD', 'USER', 'ORDER'];
 // 驳回冷却：防止「举报 → 被驳回 → 立刻重报」把举报表刷成垃圾场。
 export const DISMISS_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 

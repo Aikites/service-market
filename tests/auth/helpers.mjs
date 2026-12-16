@@ -104,6 +104,8 @@ export function registerUser(base, overrides = {}) {
     name: overrides.name || '测试用户',
     email,
     password: overrides.password || TEST_PASSWORD,
+    // 前端注册页必勾协议，测试默认跟随；要测「没勾」就在 body 里显式传 false。
+    acceptTerms: true,
     ...overrides.body,
   }).then(async (response) => ({
     response,

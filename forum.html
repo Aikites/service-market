@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>论坛 · 发单广场</title>
+    <meta name="description" content="发单广场社区论坛：分享接单经验、讨论价格与规则、反馈使用问题。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="发单广场" />
+    <meta property="og:title" content="论坛 · 发单广场" />
+    <meta property="og:description" content="发单广场社区论坛：分享接单经验、讨论价格与规则、反馈使用问题。" />
+    <meta name="twitter:card" content="summary" />
     <link rel="stylesheet" href="/assets/nav.css" />
     <script src="/assets/nav.js" defer></script>
     <style>
@@ -145,12 +151,12 @@
           $("threads-empty").classList.toggle("hidden", payload.items.length > 0);
         }
 
-        async function refreshAuth() {
-          try {
-            const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
-            if (!response.ok) throw new Error("anonymous");
-          } catch {
-            /* 未登录：左侧导航自己会给出登录入口，这里不打断浏览 */
+        // 搜索词同步到地址栏：结果页刷新、返回、转发链接都能复现同一份结果。
+        function syncUrl(keyword) {
+          const q = String(keyword || "").trim();
+          const next = q ? "?q=" + encodeURIComponent(q) : location.pathname;
+          if (location.pathname + location.search !== next) {
+            history.replaceState(null, "", next);
           }
         }
 
@@ -160,13 +166,17 @@
           const keyword = $("search").value;
           clearTimeout(searchTimer);
           searchTimer = setTimeout(function () {
+            syncUrl(keyword);
             loadThreads(keyword).catch((error) => setMessage(error.message, "error"));
           }, 250);
         });
 
+        // 带着 ?q= 进来时直接按这个词搜（以前只取空串，分享出去的结果页永远是全部帖子）。
+        const initialKeyword = new URLSearchParams(location.search).get("q") || "";
+        if (initialKeyword) $("search").value = initialKeyword;
+
         loadBoards().catch((error) => setMessage(error.message, "error"));
-        loadThreads("").catch((error) => setMessage(error.message, "error"));
-        refreshAuth();
+        loadThreads(initialKeyword).catch((error) => setMessage(error.message, "error"));
       })();
     </script>
   <script src="/assets/notify.js" defer></script>

@@ -124,7 +124,9 @@
         async function refreshAuth() {
           try {
             const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
-            if (!response.ok) throw new Error("anonymous");
+            const payload = await response.json().catch(() => ({}));
+            // 匿名现在返 200 + user:null，不能只看状态码。
+            if (!response.ok || !payload.user) throw new Error("anonymous");
           } catch {
             window.location.href = "/login?next=/feed";
           }

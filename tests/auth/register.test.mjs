@@ -115,13 +115,17 @@ describe('注册接口', () => {
     expect(server.readData().users.length).toBe(before);
   });
 
-  it('未带 acceptTerms 的历史调用仍可注册，但不写同意记录', async () => {
+  it('未带 acceptTerms 的调用被拒，不再留「没同意也能注册」的口子', async () => {
+    const before = server.readData().users.length;
     const email = nextEmail('legacy');
-    const { response } = await registerUser(server.base, { email });
+    // acceptTerms: undefined 会在 JSON.stringify 时被丢掉，等价于「没带这个字段」。
+    const { response, payload } = await registerUser(server.base, {
+      email,
+      body: { acceptTerms: undefined },
+    });
 
-    expect(response.status).toBe(201);
-    const stored = server.readData().users.find((user) => user.email === email);
-    expect(stored.termsVersion).toBeNull();
-    expect(stored.termsAcceptedAt).toBeNull();
+    expect(response.status).toBe(400);
+    expect(payload.error).toContain('用户协议');
+    expect(server.readData().users.length).toBe(before);
   });
 });

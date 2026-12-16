@@ -14,6 +14,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { HttpError } from './http.mjs';
 import { mutateStore, readStore } from './store.mjs';
+import { readStore as readOrdersStore } from '../orders/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 
 export const REALNAME_STATUS = Object.freeze({
@@ -264,6 +265,53 @@ export function listRealnames({ status = REALNAME_STATUS.PENDING, limit = 100, o
   const total = rows.length;
   const items = rows.slice(offset, offset + limit);
   return { total, items, hasMore: offset + items.length < total };
+}
+
+// 未结束的订单状态：有这些单时不允许撤回实名，避免交易进行到一半「查无此人」。
+const ACTIVE_ORDER_STATUSES = new Set(['PENDING_DEPOSIT', 'OPEN', 'CLAIMED', 'IN_PROGRESS']);
+
+// 用户自助撤回实名同意：清除姓名、证件掩码与指纹，撤回后发单/接单门禁立即重新生效。
+// 证件指纹一并清掉，意味着该证件之后可以重新绑定其他账号（同一时间仍只能绑定一个账号）。
+export async function withdrawRealname({ userId } = {}) {
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+
+  const orders = readOrdersStore().orders || [];
+  const hasActiveOrder = orders.some(
+    (order) =>
+      ACTIVE_ORDER_STATUSES.has(order.status) &&
+      (order.buyerId === userId || order.providerId === userId)
+  );
+  if (hasActiveOrder) {
+    throw new HttpError(409, '你有未结束的订单，请先完成或取消后再撤回实名信息');
+  }
+
+  const at = nowIso();
+  const updated = await mutateStore((data) => {
+    const user = data.users.find((item) => item.id === userId);
+    if (!user) throw new HttpError(404, '账号不存在');
+    const record = user.realname;
+    if (!record || !record.status || record.status === REALNAME_STATUS.NONE) {
+      throw new HttpError(409, '当前没有可撤回的实名信息');
+    }
+    user.realname = null;
+    user.updatedAt = at;
+    return user;
+  });
+
+  try {
+    await notify({
+      userId: updated.id,
+      type: NOTIFY_TYPE.REALNAME_WITHDRAWN,
+      title: '实名信息已撤回',
+      body: '你已撤回实名同意，姓名与证件信息已清除；发单与接单功能同步关闭，如需再次使用请重新提交认证。',
+      link: '/profile.html#realname',
+      mergeKey: 'realname',
+    });
+  } catch (error) {
+    console.error('[auth] 撤回实名通知发送失败:', error && error.message ? error.message : error);
+  }
+
+  return realnameView(updated);
 }
 
 // 仅供测试与种子脚本：直接置为已通过（不经过审核队列）。

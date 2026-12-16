@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>我的收藏 · 发单平台</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
+    <script src="/assets/dialog.js" defer></script>
+    <script src="/assets/notify.js" defer></script>
+    <style>
+      :root { --bg: #080d1a; --panel: #111a2e; --soft: #0b1324; --line: #22304d; --text: #e8eefb; --muted: #93a4c3; --accent: #38bdf8; --good: #34d399; --bad: #fb7185; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(900px 520px at 12% -10%, rgba(56, 189, 248, 0.16), transparent 60%), var(--bg); font: 15px/1.65 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+      a { color: var(--accent); text-decoration: none; }
+      .shell { max-width: 900px; margin: 0 auto; padding: 26px 18px 56px; }
+      .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+      h1 { margin: 0 0 6px; font-size: 26px; }
+      .lede { margin: 0; color: var(--muted); font-size: 13px; }
+      .tabs { display: flex; gap: 6px; margin-bottom: 14px; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+      .tab { flex: 1 1 0; padding: 8px 12px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+      .tab.active { background: var(--soft); color: var(--accent); font-weight: 700; }
+      .panel { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+      .item { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+      .item:last-child { border-bottom: 0; }
+      .item-main { min-width: 0; flex: 1 1 auto; }
+      .item-title { display: block; font-weight: 600; font-size: 15px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .item-title:hover { color: var(--accent); }
+      .item-meta { margin-top: 3px; color: var(--muted); font-size: 12.5px; display: flex; gap: 8px; flex-wrap: wrap; }
+      .tag { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 11px; }
+      .item.gone .item-title { color: var(--muted); }
+      .item-actions { display: flex; gap: 8px; flex-shrink: 0; }
+      .ghost { padding: 6px 11px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+      .ghost:hover { border-color: var(--accent); color: var(--accent); }
+      .hidden { display: none !important; }
+      .empty { padding: 30px 16px; text-align: center; color: var(--muted); font-size: 14px; }
+      .empty a { display: inline-block; margin-top: 10px; }
+      .message { min-height: 20px; margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+      .message[data-kind="error"] { color: var(--bad); }
+      .message[data-kind="ok"] { color: var(--good); }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="head">
+        <div>
+          <h1>我的收藏</h1>
+          <p class="lede" id="lede">先收藏、晚点再接 —— 大厅和帖子页都能收藏。</p>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="收藏类型">
+        <button class="tab active" type="button" data-tab="ALL" role="tab">全部</button>
+        <button class="tab" type="button" data-tab="ORDER" role="tab">订单</button>
+        <button class="tab" type="button" data-tab="THREAD" role="tab">帖子</button>
+      </nav>
+
+      <section class="panel">
+        <div id="list"></div>
+        <p class="empty hidden" id="empty">还没有收藏。去 <a href="/hall">发单广场</a> 或 <a href="/forum">论坛</a> 看看。</p>
+      </section>
+
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </main>
+
+    <script>
+      // 我的收藏：一个列表，按订单/帖子筛选。用户内容一律 textContent，避免 XSS。
+      (function () {
+        const $ = (id) => document.getElementById(id);
+        let all = [];
+        let activeTab = "ALL";
+
+        function setMessage(text, kind) {
+          const node = $("message");
+          node.textContent = text || "";
+          node.dataset.kind = kind || "";
+        }
+
+        function formatDate(value) {
+          const date = new Date(value);
+          return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("zh-CN");
+        }
+
+        const KIND_TEXT = { ORDER: "订单", THREAD: "帖子" };
+
+        function render() {
+          const items = activeTab === "ALL" ? all : all.filter((item) => item.kind === activeTab);
+          const list = $("list");
+          list.textContent = "";
+
+          $("empty").classList.toggle("hidden", items.length > 0);
+          $("empty").textContent = all.length
+            ? "这个分类下还没有收藏。"
+            : "还没有收藏。去发单广场或论坛看看。";
+          if (!all.length) {
+            $("empty").append(" ");
+            const link = document.createElement("a");
+            link.href = "/hall";
+            link.textContent = "去发单广场";
+            $("empty").appendChild(link);
+          }
+
+          for (const item of items) {
+            const row = document.createElement("div");
+            row.className = "item" + (item.missing ? " gone" : "");
+
+            const main = document.createElement("div");
+            main.className = "item-main";
+            const title = document.createElement("a");
+            title.className = "item-title";
+            title.href = item.url;
+            title.textContent = item.title;
+            main.appendChild(title);
+
+            const meta = document.createElement("div");
+            meta.className = "item-meta";
+            const kindTag = document.createElement("span");
+            kindTag.className = "tag";
+            kindTag.textContent = KIND_TEXT[item.kind] || item.kind;
+            meta.appendChild(kindTag);
+            meta.appendChild(document.createTextNode(item.subtitle));
+            meta.appendChild(document.createTextNode(" · 收藏于 " + formatDate(item.createdAt)));
+            main.appendChild(meta);
+            row.appendChild(main);
+
+            const actions = document.createElement("div");
+            actions.className = "item-actions";
+            if (!item.missing) {
+              const open = document.createElement("a");
+              open.className = "ghost";
+              open.href = item.url;
+              open.textContent = "查看";
+              actions.appendChild(open);
+            }
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "ghost";
+            remove.textContent = "移除";
+            remove.addEventListener("click", () => removeFavorite(item, remove));
+            actions.appendChild(remove);
+            row.appendChild(actions);
+
+            list.appendChild(row);
+          }
+        }
+
+        async function removeFavorite(item, button) {
+          button.disabled = true;
+          try {
+            const response = await fetch(
+              "/api/favorites/" + encodeURIComponent(item.kind) + "/" + encodeURIComponent(item.targetId),
+              { method: "DELETE", headers: { accept: "application/json" } }
+            );
+            if (response.status === 401) {
+              window.location.href = "/login?next=/favorites";
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "移除失败", "error");
+              return;
+            }
+            all = all.filter((entry) => !(entry.kind === item.kind && entry.targetId === item.targetId));
+            render();
+            setMessage("已从收藏中移除", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function load() {
+          try {
+            const response = await fetch("/api/favorites", { headers: { accept: "application/json" } });
+            if (response.status === 401) {
+              window.location.href = "/login?next=/favorites";
+              return;
+            }
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "收藏加载失败", "error");
+              return;
+            }
+            all = payload.items || [];
+            $("lede").textContent = all.length
+              ? "共 " + all.length + " 条收藏；对方删除后仍会留在这里，方便你清理。"
+              : "先收藏、晚点再接 —— 大厅和帖子页都能收藏。";
+            render();
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          }
+        }
+
+        for (const tab of document.querySelectorAll(".tab")) {
+          tab.addEventListener("click", function () {
+            activeTab = tab.dataset.tab;
+            for (const other of document.querySelectorAll(".tab")) {
+              other.classList.toggle("active", other === tab);
+            }
+            render();
+          });
+        }
+
+        load();
+      })();
+    </script>
+  </body>
+</html>

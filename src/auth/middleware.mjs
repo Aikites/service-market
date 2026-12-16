@@ -17,6 +17,8 @@ export function publicUser(user) {
     // 本人可见的掩码（不含身份证号，本来也没存）。
     realnameMasked: user.realname && user.realname.idMasked ? user.realname.idMasked : '',
     createdAt: user.createdAt,
+    // 注销申请：提交后 30 天内可撤销，到期由管理员执行清理。前端据此显示提示与撤销入口。
+    deletionScheduledAt: user.deletionScheduledAt || null,
   };
 }
 

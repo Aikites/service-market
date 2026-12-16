@@ -203,3 +203,83 @@ describe('实名认证门禁', () => {
     expect(list.status).toBe(403);
   });
 });
+
+describe('实名撤回', () => {
+  it('撤回后实名资料被清除、发单重新被拦，可重新提交', async () => {
+    const user = await registerUser(server.base, { name: '撤回甲' });
+    const idNumber = makeIdNumber({ birth: '19910303', seq: '331' });
+    const submitted = await postJson(server.base, '/api/auth/realname', { name: '赵六', idNumber }, user.cookie);
+    expect(submitted.status).toBe(200);
+    const before = await me(user.cookie);
+    const approved = await postJson(
+      server.base,
+      `/api/admin/realnames/${before.id}`,
+      { action: 'APPROVE', note: '材料清晰' },
+      adminCookie
+    );
+    expect(approved.status).toBe(200);
+
+    const withdraw = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });
+    expect(withdraw.status).toBe(200);
+    expect((await withdraw.json()).realname.status).toBe('NONE');
+
+    // /me 与实名详情都回到未实名；发单重新被实名门禁拦住。
+    const after = await me(user.cookie);
+    expect(after.realnameStatus).toBe('NONE');
+    expect(after.realnameMasked).toBe('');
+    const detail = await (await getJson(server.base, '/api/auth/realname', user.cookie)).json();
+    expect(detail.realname.status).toBe('NONE');
+    expect(detail.realname.name).toBeUndefined();
+
+    const blocked = await postJson(server.base, '/api/orders', orderBody({ title: '撤回后发单' }), user.cookie);
+    expect(blocked.status).toBe(403);
+
+    // 磁盘上不再保留姓名、掩码与指纹。
+    const raw = JSON.parse(readFileSync(join(server.dir, 'auth.json'), 'utf8'));
+    const stored = raw.users.find((item) => item.id === before.id);
+    expect(stored.realname).toBeFalsy();
+    expect(JSON.stringify(raw)).not.toContain('赵六');
+
+    // 同一证件可以重新提交（指纹已随撤回清除）。
+    const resubmit = await postJson(server.base, '/api/auth/realname', { name: '赵六', idNumber }, user.cookie);
+    expect(resubmit.status).toBe(200);
+    expect((await resubmit.json()).realname.status).toBe('PENDING');
+  });
+
+  it('有未结束的订单时不能撤回；处理完后可以撤回', async () => {
+    const user = await registerUser(server.base, { name: '撤回乙' });
+    const idNumber = makeIdNumber({ birth: '19920404', seq: '332' });
+    await postJson(server.base, '/api/auth/realname', { name: '钱七', idNumber }, user.cookie);
+    const profile = await me(user.cookie);
+    await postJson(
+      server.base,
+      `/api/admin/realnames/${profile.id}`,
+      { action: 'APPROVE', note: '通过' },
+      adminCookie
+    );
+
+    const created = await postJson(server.base, '/api/orders', orderBody({ title: '撤回前先下单' }), user.cookie);
+    expect(created.status).toBe(201);
+    const order = (await created.json()).order;
+
+    const blocked = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });
+    expect(blocked.status).toBe(409);
+    expect((await blocked.json()).error).toContain('未结束的订单');
+    expect((await me(user.cookie)).realnameStatus).toBe('APPROVED');
+
+    const cancelled = await postJson(server.base, `/api/orders/${order.id}/cancel`, {}, user.cookie);
+    expect(cancelled.status).toBe(200);
+
+    const withdraw = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });
+    expect(withdraw.status).toBe(200);
+    expect((await me(user.cookie)).realnameStatus).toBe('NONE');
+  });
+
+  it('未实名时撤回 409；匿名撤回 401', async () => {
+    const user = await registerUser(server.base, { name: '撤回丙' });
+    const none = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });
+    expect(none.status).toBe(409);
+    const anonymous = await request(server.base, '/api/auth/realname', { method: 'DELETE' });
+    expect(anonymous.status).toBe(401);
+  });
+});

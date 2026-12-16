@@ -27,6 +27,7 @@
       .credit[data-level="FAIR"] { color:var(--warn); border-color:rgba(251,191,36,.45); }
       .credit[data-level="POOR"] { color:var(--bad); border-color:rgba(251,113,133,.45); }
       .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }
+      .badge[data-status="PENDING_DEPOSIT"] { color:var(--warn); background:rgba(251,191,36,.14); }
       .badge[data-status="OPEN"] { color:var(--accent); background:rgba(56,189,248,.14); }
       .badge[data-status="CLAIMED"] { color:var(--warn); background:rgba(251,191,36,.14); }
       .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
@@ -102,15 +103,23 @@
         "use strict";
 
         const STATUS_TEXT = {
-          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+          PENDING_DEPOSIT: "待缴保证金", OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
           BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
         const FILTERS = [
-          ["ALL", "全部"], ["OPEN", "待接单"], ["CLAIMED", "已接单"],
+          ["ALL", "全部"], ["PENDING_DEPOSIT", "待缴保证金"], ["OPEN", "待接单"], ["CLAIMED", "已接单"],
           ["IN_PROGRESS", "进行中"], ["COMPLETED", "已完成"], ["CANCELLED", "已取消"],
         ];
 
         const $ = (id) => document.getElementById(id);
+
+        // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
+        function confirmDialog(opts) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(opts);
+          const text = (opts.title ? opts.title + "：" : "") + (opts.description || "");
+          return Promise.resolve(window.confirm(text));
+        }
+
         let tab = "mine";
         let filter = "ALL";
         let mineOrders = [];
@@ -309,10 +318,24 @@
           renderRisk();
         }
 
+        // 页内对话框优先；没加载到 dialog.js 时退回原生 prompt，功能不中断。
+        async function ask(opts) {
+          if (typeof window.askText === "function") return window.askText(opts);
+          const fallback = window.prompt(opts.description || opts.title, opts.value || "");
+          return fallback === null ? null : fallback.trim();
+        }
+
         async function appeal(penaltyId) {
-          const reason = window.prompt("请说明申诉理由（至少 4 个字）。管理员复核后会撤销或驳回。", "");
+          const reason = await ask({
+            title: "申诉说明",
+            description: "写清楚你认为这次处罚哪里不成立。管理员复核后会撤销或驳回。",
+            placeholder: "例如：对方先违约，聊天记录在私信里",
+            minLength: 4,
+            maxLength: 300,
+            confirmText: "提交申诉",
+          });
           if (reason === null) return;
-          const text = reason.trim();
+          const text = reason;
           if (Array.from(text).length < 4) { setMessage("申诉理由太短", "error"); return; }
           try {
             const { response, payload } = await api("/api/risk/penalties/" + encodeURIComponent(penaltyId) + "/appeal", {
@@ -436,9 +459,13 @@
           const canEdit = order.editable === true;
           const actions = [];
           actions.push('<a class="button" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>');
+          // 待缴保证金的单还没进大厅，最该给的是「去支付」，不是「查看详情」。
+          if (status === "PENDING_DEPOSIT") {
+            actions.unshift('<a class="button primary" href="/pay?order=' + encodeURIComponent(order.id) + '&role=BUYER">去缴保证金</a>');
+          }
           if (canEdit) actions.push('<button class="button" type="button" data-edit-btn="' + escapeHtml(order.id) + '">编辑</button>');
-          if (["OPEN", "CLAIMED", "IN_PROGRESS"].includes(status)) actions.push('<button class="button danger" type="button" data-cancel="' + escapeHtml(order.id) + '">取消订单</button>');
-          if (status === "OPEN" || status === "CANCELLED") actions.push('<button class="button danger" type="button" data-delete="' + escapeHtml(order.id) + '">删除</button>');
+          if (["PENDING_DEPOSIT", "OPEN", "CLAIMED", "IN_PROGRESS"].includes(status)) actions.push('<button class="button danger" type="button" data-cancel="' + escapeHtml(order.id) + '">取消订单</button>');
+          if (status === "PENDING_DEPOSIT" || status === "OPEN" || status === "CANCELLED") actions.push('<button class="button danger" type="button" data-delete="' + escapeHtml(order.id) + '">删除</button>');
 
           return '<article class="card">'
             + '<div class="card-top"><div><h3>' + escapeHtml(order.title) + '</h3>'
@@ -449,6 +476,10 @@
             + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + '</span>'
             + '<span class="tag">地点：' + escapeHtml(order.location) + '</span>'
             + '<span class="tag">时间：' + escapeHtml(timeText(order.scheduledAt)) + '</span>'
+            + (order.depositRequired
+              ? '<span class="tag">保证金：¥' + ((Number((order.buyerDeposit && order.buyerDeposit.amountCents) || order.depositCents || 1000)) / 100).toFixed(2)
+                + ' · ' + escapeHtml({ UNPAID: "待缴", PAID: "已缴", REFUNDED: "已退回", FORFEITED: "已没收" }[(order.buyerDeposit && order.buyerDeposit.status) || "UNPAID"] || "待缴") + '</span>'
+              : '')
             + '<span class="tag">接单人：' + escapeHtml(order.providerName || "待接单") + '</span>'
             + creditBadge(order.providerId)
             + '<span class="tag">发布于 ' + escapeHtml(dateText(order.createdAt)) + '</span>'
@@ -596,12 +627,20 @@
         async function cancelOrder(orderId) {
           const order = findMine(orderId);
           const inProgress = order && order.status === "IN_PROGRESS";
-          const input = window.prompt(
-            inProgress ? "订单已开始服务，取消必须填写原因（至少 2 个字）：" : "取消原因（可留空）：",
-            inProgress ? "" : "发单方取消"
-          );
-          if (input === null) return;
-          const reason = input.trim();
+          const picked = await ask({
+            title: "取消订单",
+            description: inProgress
+              ? "订单已开始服务，取消必须填写原因（至少 2 个字），接单人能看到。"
+              : "原因可以留空；写清楚能让接单人少跑一趟。",
+            placeholder: inProgress ? "例如：需求临时有变，已在私信里沟通过" : "例如：发单方取消",
+            value: inProgress ? "" : "发单方取消",
+            minLength: inProgress ? 2 : 0,
+            maxLength: 200,
+            confirmText: "确认取消",
+            danger: true,
+          });
+          if (picked === null) return;
+          const reason = picked;
           if (inProgress && reason.length < 2) { setMessage("请填写至少 2 个字的取消原因", "error"); return; }
 
           editingId = null;
@@ -625,12 +664,26 @@
           const inProgress = order && order.status === "IN_PROGRESS";
           let reason = "";
           if (inProgress) {
-            const input = window.prompt("订单已开始服务，中途退出会记为一次违约。请填写退出原因（至少 2 个字）：", "");
-            if (input === null) return;
-            reason = input.trim();
+            const picked = await ask({
+              title: "中途退出的原因",
+              description: "订单已开始服务，中途退出会记为一次违约，并把订单退回大厅。",
+              placeholder: "例如：临时有事，今天无法继续",
+              minLength: 2,
+              maxLength: 200,
+              confirmText: "确认退出",
+              danger: true,
+            });
+            if (picked === null) return;
+            reason = picked;
             if (reason.length < 2) { setMessage("请填写至少 2 个字的退出原因", "error"); return; }
-          } else if (!window.confirm("放弃后订单会回到大厅，其他人可以继续接。确认放弃？")) {
-            return;
+          } else {
+            const ok = await confirmDialog({
+              title: "放弃订单",
+              description: "放弃后订单会回到大厅，其他人可以继续接。确认放弃？",
+              confirmText: "确认放弃",
+              danger: true,
+            });
+            if (!ok) return;
           }
 
           setMessage("处理中…");
@@ -649,7 +702,13 @@
         }
 
         async function removeOrder(orderId) {
-          if (!window.confirm("删除后订单不再显示，帖子也会一起隐藏，确认删除？")) return;
+          const ok = await confirmDialog({
+            title: "删除订单",
+            description: "删除后订单不再显示，帖子也会一起隐藏，确认删除？",
+            confirmText: "确认删除",
+            danger: true,
+          });
+          if (!ok) return;
           editingId = null;
           setMessage("删除中…");
           try {
@@ -700,6 +759,7 @@
         loadCategories().then(() => loadMe()).then(() => Promise.all([load(true), loadRisk()]));
       })();
     </script>
+  <script src="/assets/dialog.js" defer></script>
   <script src="/assets/notify.js" defer></script>
   </body>
 </html>

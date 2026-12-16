@@ -3,7 +3,10 @@
 // 设计：
 //   - 不引第三方依赖，图片以 base64 JSON 上传（前端先压缩），避免手写 multipart；
 //   - 类型白名单 jpeg/png/webp/gif，**按文件头判定扩展名**，不信任客户端 mime 与文件名；
-//   - 解码后 ≤ 2MB（UPLOAD_MAX_BYTES），每用户 10 分钟 20 张；
+// 解码后 ≤ 8MB（UPLOAD_MAX_BYTES），每用户每分钟 20 张。
+//   - 原上限 2MB：手机直出照片常在 3–6MB，前端压缩失败时会直接撞 413，
+//     而 413 的文案是「请求体过大」，用户根本看不出是图片太大。放宽到 8MB 后
+//     绝大多数原图都能过，压缩只是省流量的优化而不是准入门槛。
 //   - 落盘前剥离 EXIF/XMP 等元数据（GPS、设备型号不该跟着图片一起公开）；
 //   - 每用户总容量与总张数有配额（quota.mjs），超限 413，不产生文件；
 //   - 文件名 = randomBytes(16).base64url + 文件头决定的扩展名，杜绝路径穿越与覆盖；
@@ -21,7 +24,9 @@ import { assertQuota, readIndex, recordUpload } from './quota.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_DIR = 'data/uploads';
 
-export const MAX_IMAGE_BYTES = positiveInt(process.env.UPLOAD_MAX_BYTES, 2 * 1024 * 1024);
+export const MAX_IMAGE_BYTES = positiveInt(process.env.UPLOAD_MAX_BYTES, 8 * 1024 * 1024);
+// 文案里的 MB 数跟着常量走，避免改了上限忘了改提示。
+export const MAX_IMAGE_MB = Math.round(MAX_IMAGE_BYTES / (1024 * 1024));
 // base64 膨胀 4/3，再留 1KB 给 JSON 外壳；超过这个长度连解码都不用做。
 export const MAX_PAYLOAD_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024;
 export const NAME_RE = /^[A-Za-z0-9_-]{16,64}\.(?:jpg|png|webp|gif)$/;
@@ -50,9 +55,9 @@ export function uploadDir() {
 
 export const uploadLimiter = createRateLimiter({
   burstWindowMs: 60 * 1000,
-  burstLimit: 10,
+  burstLimit: 20,
   sustainedWindowMs: 10 * 60 * 1000,
-  sustainedLimit: 20,
+  sustainedLimit: 40,
   label: '上传图片',
 });
 
@@ -72,7 +77,7 @@ export function extensionOf(buffer) {
 export function saveImage({ userId, data } = {}) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   if (typeof data !== 'string' || !data.trim()) throw new HttpError(400, '缺少图片数据');
-  if (data.length > MAX_PAYLOAD_CHARS) throw new HttpError(413, '图片不能超过 2MB');
+  if (data.length > MAX_PAYLOAD_CHARS) throw new HttpError(413, `图片不能超过 ${MAX_IMAGE_MB}MB`);
 
   uploadLimiter.assertAllowed(userId);
 
@@ -83,7 +88,7 @@ export function saveImage({ userId, data } = {}) {
     throw new HttpError(400, '图片编码不合法');
   }
   if (!buffer.length) throw new HttpError(400, '图片编码不合法');
-  if (buffer.length > MAX_IMAGE_BYTES) throw new HttpError(413, '图片不能超过 2MB');
+  if (buffer.length > MAX_IMAGE_BYTES) throw new HttpError(413, `图片不能超过 ${MAX_IMAGE_MB}MB`);
 
   const ext = extensionOf(buffer);
   if (!ext) throw new HttpError(400, '只支持 JPEG / PNG / WebP / GIF 图片');

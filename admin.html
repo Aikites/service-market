@@ -8,6 +8,7 @@
     <title>管理台 · 运营后台</title>
     <link rel="stylesheet" href="/assets/nav.css" />
     <script src="/assets/nav.js" defer></script>
+    <script src="/assets/dialog.js" defer></script>
     <script src="/assets/notify.js" defer></script>
     <style>
       :root {
@@ -121,6 +122,7 @@
             <div class="item"><dt>用户总数</dt><dd id="ov-users">—</dd></div>
             <div class="item"><dt>管理员</dt><dd id="ov-admins">—</dd></div>
             <div class="item"><dt>活跃会话</dt><dd id="ov-sessions">—</dd></div>
+            <div class="item"><dt>待处理注销</dt><dd id="ov-deletions">—</dd></div>
           </dl>
           <h3>论坛</h3>
           <dl class="grid">
@@ -153,7 +155,7 @@
         <section class="panel">
           <h2>用户管理</h2>
           <div class="filters">
-            <input id="user-search" type="search" placeholder="按邮箱或称呼筛选" autocomplete="off" />
+            <input id="user-search" type="search" placeholder="按邮箱或称呼筛选" autocomplete="off" aria-label="按邮箱或称呼筛选用户" />
             <button class="mini" id="user-reload" type="button">刷新</button>
             <span class="muted" id="user-count"></span>
           </div>
@@ -175,7 +177,7 @@
           <h2>实名认证审核</h2>
           <p class="muted">只存掩码与指纹，后台也看不到完整身份证号。通过后该账号才能发单与接单。</p>
           <div class="filters">
-            <select id="realname-status">
+            <select id="realname-status" aria-label="实名认证状态筛选">
               <option value="PENDING">待审核</option>
               <option value="APPROVED">已通过</option>
               <option value="REJECTED">已驳回</option>
@@ -201,7 +203,7 @@
         <section class="panel">
           <h2>帖子管理</h2>
           <div class="filters">
-            <input id="thread-search" type="search" placeholder="搜索标题或正文" autocomplete="off" />
+            <input id="thread-search" type="search" placeholder="搜索标题或正文" autocomplete="off" aria-label="搜索帖子标题或正文" />
             <label class="muted"><input id="thread-deleted" type="checkbox" /> 含已删除</label>
             <button class="mini" id="thread-reload" type="button">刷新</button>
             <span class="muted" id="thread-count"></span>
@@ -223,8 +225,9 @@
         <section class="panel">
           <h2>订单管理</h2>
           <div class="filters">
-            <select id="order-status">
+            <select id="order-status" aria-label="订单状态筛选">
               <option value="ALL">全部状态</option>
+              <option value="PENDING_DEPOSIT">待缴保证金</option>
               <option value="OPEN">待接单</option>
               <option value="CLAIMED">已接单</option>
               <option value="IN_PROGRESS">进行中</option>
@@ -253,7 +256,7 @@
         <section class="panel">
           <h2>举报处理</h2>
           <div class="filters">
-            <select id="report-status">
+            <select id="report-status" aria-label="举报状态筛选">
               <option value="OPEN">待处理</option>
               <option value="RESOLVED">已处理</option>
               <option value="DISMISSED">已驳回</option>
@@ -298,7 +301,7 @@
         <section class="panel">
           <h2>处罚与申诉</h2>
           <div class="filters">
-            <select id="risk-penalty-status">
+            <select id="risk-penalty-status" aria-label="处罚状态筛选">
               <option value="ALL">全部状态</option>
               <option value="ACTIVE">生效中</option>
               <option value="PENDING">待复核</option>
@@ -322,8 +325,8 @@
           <h2>风控白名单</h2>
           <p class="muted">白名单只豁免计数与限制，不豁免订单留档与投诉受理。</p>
           <div class="filters">
-            <input id="allow-user" placeholder="用户 id（usr_ 开头）" />
-            <input id="allow-note" placeholder="备注，如：官方测试号" />
+            <input id="allow-user" placeholder="用户 id（usr_ 开头）" aria-label="要加入白名单的用户 id" />
+            <input id="allow-note" placeholder="备注，如：官方测试号" aria-label="白名单备注" />
             <button class="mini" id="allow-add" type="button">加入白名单</button>
             <span class="muted" id="allow-count"></span>
           </div>
@@ -356,7 +359,7 @@
       (function () {
         const $ = (id) => document.getElementById(id);
         const STATUS_TEXT = {
-          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中",
+          PENDING_DEPOSIT: "待缴保证金", OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中",
           COMPLETED: "已完成", CANCELLED: "已取消", DELETED: "已删除", PUBLISHED: "正常",
           BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
@@ -372,13 +375,26 @@
         const APPEAL_STATUS_TEXT = { NONE: "—", PENDING: "待复核", ACCEPTED: "已撤销", REJECTED: "已驳回" };
         const FLAG_TEXT = { SUSPECT_FAST: "疑似刷量", SAME_IP: "同 IP 关联" };
         const FLAG_STATUS_TEXT = { PENDING: "待处理", CONFIRMED: "已确认", PASSED: "已放行" };
-        const REPORT_KIND_TEXT = { THREAD: "帖子", USER: "用户" };
+        const REPORT_KIND_TEXT = { THREAD: "帖子", USER: "用户", ORDER: "订单" };
         const REPORT_STATUS_TEXT = { OPEN: "待处理", RESOLVED: "已处理", DISMISSED: "已驳回" };
         let me = null;
 
         function setMessage(el, text, kind) {
           el.textContent = text || "";
           el.dataset.kind = kind || "";
+        }
+
+        // 统一弹窗：优先用页内组件（内嵌浏览器不会静默拦截），组件缺失时退回原生弹窗。
+        function askInput(options) {
+          if (typeof window.askText === "function") return window.askText(options);
+          const text = (options.title || "") + (options.description ? "\n" + options.description : "");
+          return Promise.resolve(window.prompt(text, options.value || ""));
+        }
+
+        function askConfirm(options) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(options);
+          const text = (options.title ? options.title + "：" : "") + (options.description || "");
+          return Promise.resolve(window.confirm(text));
         }
 
         function formatCny(value) {
@@ -422,8 +438,20 @@
         async function breachOrder(order, who) {
           const label = who === "BUYER" ? "发单方" : "接单方";
           const name = who === "BUYER" ? order.buyerName : order.providerName;
-          if (!window.confirm("确认判定「" + (name || "该用户") + "」" + label + "违约？订单将冻结且不可删除。")) return;
-          const note = window.prompt("填写判定依据（会写入订单留档，可留空）", "") || "";
+          const ok = await askConfirm({
+            title: "判定违约",
+            description: "确认判定「" + (name || "该用户") + "」" + label + "违约？订单将冻结且不可删除。",
+            confirmText: "确认判定",
+            danger: true,
+          });
+          if (!ok) return;
+          const noteInput = await askInput({
+            title: "填写判定依据",
+            description: "会写入订单留档，可留空。",
+            maxLength: 200,
+            confirmText: "提交",
+          });
+          const note = noteInput || "";
           try {
             const data = await api("/api/admin/orders/" + encodeURIComponent(order.id) + "/breach", {
               method: "POST",
@@ -491,6 +519,10 @@
             $("ov-users").textContent = data.users.total;
             $("ov-admins").textContent = data.users.admins;
             $("ov-sessions").textContent = data.users.activeSessions;
+            const pendingDeletions = data.users.deletionPending || 0;
+            const dueDeletions = data.users.deletionDue || 0;
+            $("ov-deletions").textContent =
+              pendingDeletions + (dueDeletions ? "（已到期 " + dueDeletions + "）" : "");
             $("ov-boards").textContent = data.forum.boards;
             $("ov-threads").textContent = data.forum.threads;
             $("ov-replies").textContent = data.forum.replies;
@@ -536,7 +568,14 @@
             tr.appendChild(cell(user.name || "—"));
             tr.appendChild(cell(user.email || "—"));
             tr.appendChild(tagCell(user.role, "role", user.role));
-            tr.appendChild(tagCell(user.status === "BANNED" ? "已封禁" : "正常", "status", user.status || "ACTIVE"));
+            const deletedAccount = user.status === "DELETED";
+            const deleting = !deletedAccount && Boolean(user.deletionScheduledAt);
+            const statusText = deletedAccount ? "已注销" : deleting ? "注销中" : user.status === "BANNED" ? "已封禁" : "正常";
+            const statusKey = deletedAccount ? "DELETED" : deleting ? "DELETING" : user.status || "ACTIVE";
+            const statusCell = tagCell(statusText, "status", statusKey);
+            if (deleting) statusCell.title = "注销冷静期至 " + formatDate(user.deletionScheduledAt);
+            if (deletedAccount) statusCell.title = "清理完成于 " + formatDate(user.deletionCompletedAt);
+            tr.appendChild(statusCell);
 
             const threads = cell(String(user.threadCount), "num");
             const orders = cell(String(user.orderCount), "num");
@@ -545,7 +584,9 @@
             tr.appendChild(cell(formatDate(user.createdAt)));
 
             const opCell = document.createElement("td");
-            if (me && user.id === me.id) {
+            if (deletedAccount) {
+              opCell.appendChild(document.createTextNode("（已注销）"));
+            } else if (me && user.id === me.id) {
               opCell.appendChild(document.createTextNode("（本人）"));
             } else {
               const roleButton = document.createElement("button");
@@ -562,6 +603,16 @@
               banButton.style.marginLeft = "6px";
               banButton.addEventListener("click", () => toggleBan(user, banButton));
               opCell.appendChild(banButton);
+
+              if (deleting && Date.parse(user.deletionScheduledAt) <= Date.now()) {
+                const purgeButton = document.createElement("button");
+                purgeButton.type = "button";
+                purgeButton.className = "mini danger";
+                purgeButton.textContent = "完成注销清理";
+                purgeButton.style.marginLeft = "6px";
+                purgeButton.addEventListener("click", () => purgeUser(user, purgeButton));
+                opCell.appendChild(purgeButton);
+              }
             }
             tr.appendChild(opCell);
             tbody.appendChild(tr);
@@ -571,7 +622,13 @@
         async function changeRole(user, button) {
           const nextRole = user.role === "ADMIN" ? "USER" : "ADMIN";
           const label = nextRole === "ADMIN" ? "设为管理员" : "降为普通用户";
-          if (!window.confirm("确定把「" + (user.name || user.email) + "」" + label + "？")) return;
+          const ok = await askConfirm({
+            title: label,
+            description: "确定把「" + (user.name || user.email) + "」" + label + "？",
+            confirmText: "确认" + label,
+            danger: nextRole !== "ADMIN",
+          });
+          if (!ok) return;
           button.disabled = true;
           setMessage($("users-message"), "提交中…", "");
           try {
@@ -581,6 +638,30 @@
               body: JSON.stringify({ role: nextRole }),
             });
             setMessage($("users-message"), "已" + label + "：" + (user.name || user.email), "ok");
+            await loadUsers();
+            await loadOverview();
+          } catch (error) {
+            setMessage($("users-message"), error.message, "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        async function purgeUser(user, button) {
+          const ok = await askConfirm({
+            title: "完成注销清理",
+            description:
+              "将匿名化「" + (user.name || user.email) + "」：清除邮箱、称呼、密码、实名信息、主页装扮、关注与收藏；" +
+              "订单、帖子、评价等记录匿名保留。冷静期已于 " + formatDate(user.deletionScheduledAt) + " 届满，此操作不可撤销。",
+            confirmText: "确认清理",
+            danger: true,
+          });
+          if (!ok) return;
+          button.disabled = true;
+          setMessage($("users-message"), "清理中…", "");
+          try {
+            await api("/api/admin/users/" + encodeURIComponent(user.id) + "/purge", { method: "POST" });
+            setMessage($("users-message"), "已完成注销清理：" + (user.email || user.id), "ok");
             await loadUsers();
             await loadOverview();
           } catch (error) {
@@ -606,11 +687,21 @@
           const banning = user.status !== "BANNED";
           let reason = "";
           if (banning) {
-            const input = window.prompt("封禁「" + (user.name || user.email) + "」的原因（可留空）：", "");
+            const input = await askInput({
+              title: "封禁用户",
+              description: "封禁「" + (user.name || user.email) + "」的原因（可留空）：",
+              maxLength: 200,
+              confirmText: "下一步",
+            });
             if (input === null) return;
-            reason = input.trim();
-          } else if (!window.confirm("解除封禁后该用户可以重新登录并发帖发单，确认？")) {
-            return;
+            reason = input;
+          } else {
+            const ok = await askConfirm({
+              title: "解除封禁",
+              description: "解除封禁后该用户可以重新登录并发帖发单，确认？",
+              confirmText: "确认解除",
+            });
+            if (!ok) return;
           }
 
           button.disabled = true;
@@ -714,7 +805,13 @@
         }
 
         async function removeThread(thread, button) {
-          if (!window.confirm("确定删除帖子「" + thread.title + "」？删除后论坛不再显示（软删除，可人工恢复）。")) return;
+          const ok = await askConfirm({
+            title: "删除帖子",
+            description: "确定删除帖子「" + thread.title + "」？删除后论坛不再显示（软删除，可人工恢复）。",
+            confirmText: "确认删除",
+            danger: true,
+          });
+          if (!ok) return;
           button.disabled = true;
           setMessage($("threads-message"), "删除中…", "");
           try {
@@ -973,12 +1070,26 @@
         }
 
         async function handleFlag(flag, action) {
-          if (action === "CONFIRM" && !window.confirm("确认刷单成立？该订单的评价会作废、不再计入信用分。")) return;
+          if (action === "CONFIRM") {
+            const ok = await askConfirm({
+              title: "确认刷单",
+              description: "确认刷单成立？该订单的评价会作废、不再计入信用分。",
+              confirmText: "确认成立",
+              danger: true,
+            });
+            if (!ok) return;
+          }
+          const note = (await askInput({
+            title: "处理备注",
+            description: "处理备注（可留空）",
+            maxLength: 200,
+            confirmText: "提交",
+          })) || "";
           try {
             const data = await api("/api/admin/risk/flags/" + encodeURIComponent(flag.id), {
               method: "POST",
               headers: { "content-type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ action, note: window.prompt("处理备注（可留空）", "") || "" }),
+              body: JSON.stringify({ action, note }),
             });
             const voided = data.voided && data.voided.voided ? "，作废评价 " + data.voided.voided + " 条" : "";
             setMessage($("risk-flag-message"), (action === "CONFIRM" ? "已确认" : "已放行") + voided, "ok");
@@ -989,7 +1100,12 @@
         }
 
         async function handleAppeal(penalty, action) {
-          const note = window.prompt(action === "ACCEPT" ? "撤销理由（可留空）" : "驳回理由（可留空）", "") || "";
+          const note = (await askInput({
+            title: action === "ACCEPT" ? "撤销处罚" : "驳回申诉",
+            description: action === "ACCEPT" ? "撤销理由（可留空）" : "驳回理由（可留空）",
+            maxLength: 200,
+            confirmText: "提交",
+          })) || "";
           try {
             await api("/api/admin/risk/penalties/" + encodeURIComponent(penalty.id) + "/appeal", {
               method: "POST",
@@ -1004,12 +1120,24 @@
         }
 
         async function revokePenalty(penalty) {
-          if (!window.confirm("直接撤销这条处罚？限制与标签会立即解除，记录仍保留。")) return;
+          const ok = await askConfirm({
+            title: "撤销处罚",
+            description: "直接撤销这条处罚？限制与标签会立即解除，记录仍保留。",
+            confirmText: "确认撤销",
+            danger: true,
+          });
+          if (!ok) return;
+          const note = (await askInput({
+            title: "撤销理由",
+            description: "撤销理由（可留空）",
+            maxLength: 200,
+            confirmText: "提交",
+          })) || "";
           try {
             await api("/api/admin/risk/penalties/" + encodeURIComponent(penalty.id) + "/revoke", {
               method: "POST",
               headers: { "content-type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ note: window.prompt("撤销理由（可留空）", "") || "" }),
+              body: JSON.stringify({ note }),
             });
             setMessage($("risk-penalty-message"), "已撤销", "ok");
             loadRiskPanel();
@@ -1052,9 +1180,9 @@
             tr.appendChild(cell(REPORT_KIND_TEXT[report.kind] || report.kind));
 
             const targetCell = document.createElement("td");
-            if (report.kind === "THREAD") {
+            if (report.kind === "THREAD" || report.kind === "ORDER") {
               const link = document.createElement("a");
-              link.href = "/forum/thread/" + encodeURIComponent(report.targetId);
+              link.href = (report.kind === "ORDER" ? "/orders/" : "/forum/thread/") + encodeURIComponent(report.targetId);
               link.textContent = report.targetName || report.targetId;
               link.target = "_blank";
               link.rel = "noopener";
@@ -1094,34 +1222,56 @@
         }
 
         // 处置备注：写进举报记录，供后续复盘（例如"已删帖并警告""证据不足"）。
-        function askNote(label) {
-          const input = window.prompt(label + "备注（选填，最多 200 字，仅后台可见）", "");
+        async function askNote(label) {
+          const input = await askInput({
+            title: label + "备注",
+            description: label + "备注（选填，最多 200 字，仅后台可见）",
+            maxLength: 200,
+            confirmText: "提交",
+          });
           if (input === null) return null;
           return input.trim().slice(0, 200);
         }
 
         async function resolveReport(report, button) {
           if (report.kind === "THREAD") {
-            if (!window.confirm("处置会同时删除该帖子，确认？")) return;
+            const ok = await askConfirm({
+              title: "处置举报",
+              description: "处置会同时删除该帖子，确认？",
+              confirmText: "确认处置",
+              danger: true,
+            });
+            if (!ok) return;
             try {
               await api("/api/admin/threads/" + encodeURIComponent(report.targetId), { method: "DELETE" });
             } catch {
               /* 帖子可能已被作者删除，继续把举报标记为已处理 */
             }
-          } else if (window.confirm("是否同时封禁该用户？点「取消」只标记为已处理。")) {
-            try {
-              await api("/api/admin/users/" + encodeURIComponent(report.targetId) + "/ban", {
-                method: "POST",
-                headers: { "content-type": "application/json", accept: "application/json" },
-                body: JSON.stringify({ banned: true, reason: report.reason || "举报处置" }),
-              });
-            } catch (error) {
-              setMessage($("reports-message"), "封禁失败：" + error.message, "error");
-              return;
+          } else if (report.kind === "ORDER") {
+            // 订单举报只标记处理结果：封不封人看背后是谁的问题，交给用户管理/风控去判。
+          } else {
+            const ban = await askConfirm({
+              title: "处置举报",
+              description: "是否同时封禁该用户？点「取消」只标记为已处理。",
+              confirmText: "同时封禁",
+              cancelText: "仅标记已处理",
+              danger: true,
+            });
+            if (ban) {
+              try {
+                await api("/api/admin/users/" + encodeURIComponent(report.targetId) + "/ban", {
+                  method: "POST",
+                  headers: { "content-type": "application/json", accept: "application/json" },
+                  body: JSON.stringify({ banned: true, reason: report.reason || "举报处置" }),
+                });
+              } catch (error) {
+                setMessage($("reports-message"), "封禁失败：" + error.message, "error");
+                return;
+              }
             }
           }
 
-          const note = askNote("处置");
+          const note = await askNote("处置");
           if (note === null) return;
 
           button.disabled = true;
@@ -1143,8 +1293,14 @@
         }
 
         async function dismissReport(report, button) {
-          if (!window.confirm("确认驳回这条举报？内容会保留。")) return;
-          const note = askNote("驳回");
+          const ok = await askConfirm({
+            title: "驳回举报",
+            description: "确认驳回这条举报？内容会保留。",
+            confirmText: "确认驳回",
+            danger: true,
+          });
+          if (!ok) return;
+          const note = await askNote("驳回");
           if (note === null) return;
           button.disabled = true;
           setMessage($("reports-message"), "提交中…", "");
@@ -1242,7 +1398,14 @@
         async function reviewRealname(userId, action) {
           let note = "";
           if (action === "REJECT") {
-            const input = window.prompt("驳回原因（会原文发给用户，至少 2 个字）：", "");
+            const input = await askInput({
+              title: "驳回实名",
+              description: "驳回原因（会原文发给用户，至少 2 个字）：",
+              minLength: 2,
+              maxLength: 200,
+              confirmText: "提交驳回",
+              danger: true,
+            });
             if (input === null) return;
             note = input.trim();
             if (note.length < 2) {

@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="robots" content="noindex" />
+    <title>缴纳保证金 · 发单平台</title>
+    <link rel="stylesheet" href="/assets/nav.css" />
+    <script src="/assets/nav.js" defer></script>
+    <script src="/assets/notify.js" defer></script>
+    <style>
+      :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --good:#34d399; --bad:#fb7185; --warn:#fbbf24; --radius:16px; }
+      * { box-sizing:border-box; }
+      [hidden] { display:none !important; }
+      body { margin:0; min-height:100vh; color:var(--text); background:var(--bg); font:15px/1.65 "Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+      .shell { max-width:900px; margin:0 auto; padding:26px 20px 64px; }
+      h1 { margin:0 0 6px; font-size:28px; }
+      a { color:var(--accent); text-decoration:none; }
+      .muted { color:var(--muted); font-size:13px; }
+      .layout { display:grid; grid-template-columns:1fr 1.15fr; gap:16px; margin-top:18px; align-items:start; }
+      @media (max-width:760px) { .layout { grid-template-columns:1fr; } }
+      .card { border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); padding:18px; }
+      .card h2 { margin:0 0 10px; font-size:15px; letter-spacing:.02em; }
+      .order-title { margin:0 0 8px; font-size:18px; line-height:1.45; word-break:break-word; }
+      .meta { display:flex; flex-wrap:wrap; gap:8px; color:var(--muted); font-size:12px; margin-top:10px; }
+      .tag { padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); }
+      .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; }
+      .badge[data-status="PENDING_DEPOSIT"] { color:var(--warn); background:rgba(251,191,36,.14); }
+      .badge[data-status="OPEN"] { color:var(--accent); background:rgba(56,189,248,.14); }
+      .badge[data-status="CLAIMED"] { color:var(--warn); background:rgba(251,191,36,.14); }
+      .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
+      .badge[data-status="COMPLETED"] { color:var(--good); background:rgba(52,211,153,.14); }
+      .badge[data-status="CANCELLED"] { color:var(--bad); background:rgba(251,113,133,.14); }
+      .steps { display:grid; gap:9px; margin:0; padding:0; list-style:none; counter-reset:step; }
+      .steps li { position:relative; padding-left:30px; color:var(--muted); font-size:12.5px; line-height:1.6; counter-increment:step; }
+      .steps li::before { content:counter(step); position:absolute; left:0; top:1px; width:20px; height:20px; border-radius:999px; background:rgba(56,189,248,.14); color:#7dd3fc; font-size:11px; font-weight:700; display:grid; place-items:center; }
+      .amount-row { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 12px; }
+      .chip { padding:9px 16px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); font:inherit; font-size:14px; cursor:pointer; }
+      .chip[aria-pressed="true"] { border-color:rgba(56,189,248,.65); background:rgba(56,189,248,.14); color:#7dd3fc; font-weight:700; }
+      .field { display:grid; gap:6px; margin-bottom:14px; }
+      .field label { color:var(--muted); font-size:12px; }
+      .money { display:flex; align-items:center; gap:8px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#0a1222; }
+      .money span { color:var(--muted); }
+      .money input { flex:1; border:0; background:transparent; color:var(--text); font:inherit; font-size:17px; font-weight:700; outline:none; }
+      .hint { color:var(--muted); font-size:11.5px; }
+      .hint.bad { color:var(--bad); }
+      .methods { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:14px; }
+      @media (max-width:520px) { .methods { grid-template-columns:1fr; } }
+      .method { position:relative; display:flex; align-items:center; gap:8px; padding:10px 11px; border:1px solid var(--line); border-radius:10px; background:var(--soft); cursor:pointer; font-size:13px; white-space:nowrap; }
+      .method input { position:absolute; opacity:0; width:1px; height:1px; }
+      .method span { white-space:nowrap; }
+      .method[data-active="true"] { border-color:rgba(56,189,248,.55); background:rgba(56,189,248,.1); }
+      .method .dot { width:8px; height:8px; border-radius:999px; }
+      .method[data-kind="WECHAT"] .dot { background:#34d399; }
+      .method[data-kind="ALIPAY"] .dot { background:#38bdf8; }
+      .method[data-kind="CARD"] .dot { background:#fbbf24; }
+      .button { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:10px 15px; border:1px solid var(--line); border-radius:10px; background:var(--soft); color:var(--text); font:inherit; font-size:14px; cursor:pointer; }
+      .button.primary { background:linear-gradient(135deg,#67e8f9,#38bdf8); color:#04121d; border:0; font-weight:700; }
+      .button.block { width:100%; }
+      .button[disabled] { opacity:.55; cursor:not-allowed; }
+      .summary { display:grid; gap:7px; padding:12px; border:1px dashed rgba(56,189,248,.3); border-radius:12px; background:rgba(8,13,26,.5); margin-bottom:14px; }
+      .summary .line { display:flex; justify-content:space-between; gap:10px; font-size:13px; }
+      .summary .line strong { font-size:15px; }
+      .summary .total { border-top:1px solid var(--line); padding-top:8px; margin-top:2px; }
+      .summary .total strong { color:#7dd3fc; font-size:20px; }
+      .notice { padding:11px 13px; border:1px solid rgba(251,191,36,.4); border-radius:10px; background:rgba(251,191,36,.08); color:var(--warn); font-size:12.5px; line-height:1.6; }
+      .notice.info { border-color:rgba(56,189,248,.35); background:rgba(56,189,248,.07); color:#7dd3fc; }
+      .message { min-height:20px; margin:12px 0 0; font-size:13px; color:var(--muted); }
+      .message[data-kind="error"] { color:var(--bad); }
+      .message[data-kind="ok"] { color:var(--good); }
+      .success { text-align:center; padding:28px 18px; }
+      .success .mark { width:64px; height:64px; margin:0 auto 14px; border-radius:999px; background:rgba(52,211,153,.14); border:1px solid rgba(52,211,153,.45); display:grid; place-items:center; font-size:30px; color:var(--good); }
+      .success h2 { margin:0 0 6px; font-size:21px; }
+      .kv { display:grid; gap:6px; max-width:320px; margin:16px auto 20px; text-align:left; font-size:13px; }
+      .kv div { display:flex; justify-content:space-between; gap:10px; color:var(--muted); }
+      .kv b { color:var(--text); font-weight:600; }
+      .actions { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
+      .skeleton { color:var(--muted); font-size:13px; padding:8px 0; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <h1 id="page-title">缴纳保证金</h1>
+      <p class="muted" id="page-sub">发单和接单都要缴一笔可退的保证金，最低 ¥10。</p>
+
+      <div id="loading" class="skeleton">正在读取订单…</div>
+      <div id="stage" class="layout" hidden>
+        <section class="card" id="order-card"></section>
+        <section class="card" id="pay-card"></section>
+      </div>
+      <section class="card" id="result" hidden></section>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+    </div>
+
+    <script>
+      (function () {
+        const STATUS_TEXT = {
+          PENDING_DEPOSIT: "待缴保证金", OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中",
+          COMPLETED: "已完成", CANCELLED: "已取消", BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
+        };
+        const METHODS = [
+          { id: "WECHAT", label: "微信支付" },
+          { id: "ALIPAY", label: "支付宝" },
+          { id: "CARD", label: "银行卡" },
+        ];
+        const params = new URLSearchParams(location.search);
+        const orderId = String(params.get("order") || "").trim();
+        const role = String(params.get("role") || "BUYER").trim().toUpperCase();
+        const $ = (id) => document.getElementById(id);
+
+        let summary = null;
+        let amountCents = 0;
+        let method = "WECHAT";
+        let busy = false;
+
+        const escapeHtml = (value) =>
+          String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+        const yuan = (cents) => (Number(cents || 0) / 100).toFixed(2);
+        const price = (cents) => "¥" + yuan(cents);
+        const dateText = (value) => (value ? new Date(value).toLocaleString("zh-CN") : "—");
+        const roleText = () => (role === "PROVIDER" ? "接单保证金" : "发布保证金");
+        const nextUrl = () => "/pay?order=" + encodeURIComponent(orderId) + "&role=" + encodeURIComponent(role);
+
+        function setMessage(text, kind) {
+          $("message").textContent = text || "";
+          $("message").dataset.kind = kind || "";
+        }
+
+        async function api(url, options) {
+          const response = await fetch(url, Object.assign({ headers: { accept: "application/json" }, cache: "no-store" }, options || {}));
+          const payload = await response.json().catch(() => ({}) );
+          return { response, payload };
+        }
+
+        function goLogin() {
+          window.location.href = "/login?next=" + encodeURIComponent(nextUrl());
+        }
+
+        function orderCardHtml() {
+          const order = summary.order;
+          return '<h2>订单信息</h2>'
+            + '<p class="order-title">' + escapeHtml(order.title) + "</p>"
+            + '<span class="badge" data-status="' + escapeHtml(order.status) + '">' + escapeHtml(STATUS_TEXT[order.status] || order.status) + "</span>"
+            + '<div class="meta">'
+            + '<span class="tag">订单价 ' + price(order.priceCents) + "</span>"
+            + '<span class="tag">单号 ' + escapeHtml(order.id) + "</span>"
+            + '<span class="tag">' + escapeHtml(dateText(order.createdAt)) + "</span>"
+            + "</div>"
+            + '<ol class="steps" style="margin-top:16px">'
+            + "<li>你缴的这笔钱是「" + roleText() + "」，会挂在订单上，不进入对方账户。</li>"
+            + "<li>订单完成或取消后，保证金原路退回。</li>"
+            + "<li>违约或中途跑路的一方，保证金会被没收。</li>"
+            + "</ol>";
+        }
+
+        function methodOptionsHtml() {
+          return METHODS.map((item) =>
+            '<label class="method" data-kind="' + item.id + '" data-active="' + (item.id === method) + '">'
+            + '<input type="radio" name="method" value="' + item.id + '"' + (item.id === method ? " checked" : "") + " />"
+            + '<span class="dot"></span>'
+            + "<span>" + item.label + "</span>"
+            + "</label>"
+          ).join("");
+        }
+
+        function payCardHtml() {
+          const min = summary.minCents / 100;
+          const presets = [min, min * 2, min * 5, min * 10];
+          const chips = Array.from(new Set(presets)).map((value) =>
+            '<button type="button" class="chip" data-amount="' + Math.round(value * 100) + '" aria-pressed="' + (amountCents === Math.round(value * 100)) + '">¥' + value + "</button>"
+          ).join("");
+          return '<h2>' + roleText() + "</h2>"
+            + '<div class="amount-row">' + chips + "</div>"
+            + '<div class="field"><label for="amount">自定义金额（元）</label>'
+            + '<div class="money"><span>¥</span><input id="amount" type="number" inputmode="decimal" min="' + min + '" step="0.01" value="' + yuan(amountCents) + '" aria-describedby="amount-hint" /></div>'
+            + '<span class="hint" id="amount-hint">保证金不得低于 ¥' + min + "，可以自愿多缴。</span></div>"
+            + '<div class="field"><label>支付方式</label><div class="methods">' + methodOptionsHtml() + "</div></div>"
+            + '<div class="summary">'
+            + '<div class="line"><span>保证金</span><span>' + price(amountCents) + "</span></div>"
+            + '<div class="line"><span>手续费</span><span>¥0.00</span></div>'
+            + '<div class="line total"><span>合计</span><strong>' + price(amountCents) + "</strong></div>"
+            + "</div>"
+            + '<div class="notice">点击「支付完成」后，系统将确认本次保证金缴纳并按订单规则冻结。</div>'
+            + '<div style="display:grid;gap:8px;margin-top:14px">'
+            + '<button class="button primary block" id="pay" type="button">支付完成</button>'
+            + '<button class="button block" id="later" type="button">稍后支付，返回订单</button>'
+            + "</div>"
+            + '<p class="hint" style="margin:10px 0 0">支付即表示同意<a href="/terms">《服务条款》</a>中的保证金规则。</p>';
+        }
+
+        function render() {
+          $("loading").hidden = true;
+          $("result").hidden = true;
+          $("stage").hidden = false;
+          $("order-card").innerHTML = orderCardHtml();
+          $("pay-card").innerHTML = payCardHtml();
+          bindPayCard();
+        }
+
+        function bindPayCard() {
+          for (const chip of $("pay-card").querySelectorAll("[data-amount]")) {
+            chip.addEventListener("click", () => {
+              amountCents = Number(chip.dataset.amount);
+              render();
+            });
+          }
+          const input = $("amount");
+          if (input) {
+            input.addEventListener("input", () => {
+              const value = Number(input.value);
+              const hint = $("amount-hint");
+              if (!Number.isFinite(value) || value <= 0) return;
+              amountCents = Math.round(value * 100);
+              const total = $("pay-card").querySelector(".summary .total strong");
+              if (total) total.textContent = price(amountCents);
+              const first = $("pay-card").querySelector(".summary .line span:last-child");
+              if (first) first.textContent = price(amountCents);
+              if (amountCents < summary.minCents) {
+                hint.textContent = "保证金不得低于 ¥" + summary.minCents / 100;
+                hint.classList.add("bad");
+              } else {
+                hint.textContent = "保证金不得低于 ¥" + summary.minCents / 100 + "，可以自愿多缴。";
+                hint.classList.remove("bad");
+              }
+              for (const chip of $("pay-card").querySelectorAll("[data-amount]")) {
+                chip.setAttribute("aria-pressed", String(Number(chip.dataset.amount) === amountCents));
+              }
+            });
+          }
+          for (const label of $("pay-card").querySelectorAll(".method")) {
+            label.addEventListener("click", () => {
+              method = label.dataset.kind;
+              for (const item of $("pay-card").querySelectorAll(".method")) {
+                item.dataset.active = String(item === label);
+                const radio = item.querySelector("input");
+                if (radio) radio.checked = item === label;
+              }
+            });
+          }
+          $("pay").addEventListener("click", pay);
+          $("later").addEventListener("click", () => {
+            window.location.href = "/orders/" + encodeURIComponent(orderId);
+          });
+        }
+
+        async function pay() {
+          if (busy) return;
+          if (!Number.isFinite(amountCents) || amountCents < summary.minCents) {
+            setMessage("保证金不得低于 ¥" + summary.minCents / 100, "error");
+            $("amount").focus();
+            return;
+          }
+          busy = true;
+          $("pay").disabled = true;
+          setMessage("正在创建支付单…");
+          try {
+            const created = await api("/api/payments/deposit", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ orderId, role, amountCents }),
+            });
+            if (created.response.status === 401) return goLogin();
+            if (!created.response.ok || !created.payload.ok) {
+              setMessage(created.payload.error || "创建支付单失败", "error");
+              $("pay").disabled = false;
+              return;
+            }
+            const payment = created.payload.payment;
+            setMessage("正在支付…");
+            const paid = await api("/api/payments/" + encodeURIComponent(payment.id) + "/confirm", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ method }),
+            });
+            if (paid.response.status === 401) return goLogin();
+            if (!paid.response.ok || !paid.payload.ok) {
+              setMessage(paid.payload.error || "支付失败", "error");
+              $("pay").disabled = false;
+              return;
+            }
+            showSuccess(payment.id, paid.payload);
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+            $("pay").disabled = false;
+          } finally {
+            busy = false;
+          }
+        }
+
+        function showSuccess(paymentId, payload) {
+          $("stage").hidden = true;
+          $("result").hidden = false;
+          $("page-title").textContent = "支付成功";
+          $("page-sub").textContent = role === "PROVIDER" ? "保证金已缴纳，订单已接单。" : "保证金已缴纳，订单已进入发单广场。";
+          const order = payload.order || {};
+          $("result").innerHTML = '<div class="success">'
+            + '<div class="mark">✓</div>'
+            + "<h2>" + roleText() + "已缴纳</h2>"
+            + '<p class="muted">保证金已挂在订单上，订单完成或取消后会原路退回。</p>'
+            + '<div class="kv">'
+            + '<div><span>支付单号</span><b>' + escapeHtml(paymentId) + "</b></div>"
+            + '<div><span>金额</span><b>' + price((payload.payment && payload.payment.amountCents) || amountCents) + "</b></div>"
+            + '<div><span>支付方式</span><b>' + escapeHtml(method === "WECHAT" ? "微信支付" : method === "ALIPAY" ? "支付宝" : "银行卡") + "</b></div>"
+            + '<div><span>订单状态</span><b>' + escapeHtml(STATUS_TEXT[order.status] || order.status || "—") + "</b></div>"
+            + "</div>"
+            + '<div class="actions">'
+            + '<a class="button primary" href="/orders/' + encodeURIComponent(orderId) + '">查看订单</a>'
+            + '<a class="button" href="/my-orders">我的发单</a>'
+            + '<a class="button" href="/hall">去发单广场</a>'
+            + "</div></div>";
+          setMessage("");
+        }
+
+        // 已经付过 / 订单不需要付了：直接给结论和出口，不让人对着按钮发呆。
+        function renderDone(payment) {
+          $("loading").hidden = true;
+          $("stage").hidden = true;
+          $("result").hidden = false;
+          $("page-title").textContent = roleText() + "已缴纳";
+          $("page-sub").textContent = "这笔保证金已经挂在订单上，无需重复支付。";
+          $("result").innerHTML = '<div class="success">'
+            + '<div class="mark">✓</div>'
+            + "<h2>" + roleText() + "已缴纳</h2>"
+            + '<div class="kv">'
+            + '<div><span>支付单号</span><b>' + escapeHtml(payment.id) + "</b></div>"
+            + '<div><span>金额</span><b>' + price(payment.amountCents) + "</b></div>"
+            + '<div><span>状态</span><b>' + escapeHtml(payment.status === "REFUNDED" ? "已退回" : "已支付") + "</b></div>"
+            + '<div><span>支付时间</span><b>' + escapeHtml(dateText(payment.paidAt)) + "</b></div>"
+            + "</div>"
+            + '<div class="actions"><a class="button primary" href="/orders/' + encodeURIComponent(orderId) + '">查看订单</a>'
+            + '<a class="button" href="/hall">去发单广场</a></div></div>';
+        }
+
+        function renderBlocked(text) {
+          $("loading").hidden = true;
+          $("stage").hidden = true;
+          $("result").hidden = false;
+          $("page-title").textContent = "无法缴纳保证金";
+          $("page-sub").textContent = "订单状态已经变化。";
+          $("result").innerHTML = '<div class="success">'
+            + '<div class="mark" style="background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.45);color:#fbbf24">!</div>'
+            + "<h2>这笔保证金暂时不能缴</h2>"
+            + '<p class="muted">' + escapeHtml(text) + "</p>"
+            + '<div class="actions" style="margin-top:16px"><a class="button primary" href="/orders/' + encodeURIComponent(orderId) + '">返回订单</a>'
+            + '<a class="button" href="/hall">去发单广场</a></div></div>';
+        }
+
+        async function load() {
+          if (!/^ord_[A-Za-z0-9_-]{4,60}$/.test(orderId)) {
+            renderBlocked("链接里的订单号不完整，请从订单页重新进入。");
+            return;
+          }
+          try {
+            const { response, payload } = await api("/api/payments/summary?orderId=" + encodeURIComponent(orderId) + "&role=" + encodeURIComponent(role));
+            if (response.status === 401) return goLogin();
+            if (response.status === 403) {
+              renderBlocked(payload.error || "你没有权限为这笔订单缴纳保证金。");
+              return;
+            }
+            if (!response.ok || !payload.ok) {
+              renderBlocked(payload.error || "订单加载失败。");
+              return;
+            }
+            summary = payload;
+            if (!summary.enabled) {
+              renderBlocked("当前环境未开启保证金，直接去订单页即可。");
+              return;
+            }
+            if (summary.payment && summary.payment.status === "PAID") {
+              // 接单人已付但订单还没被接走（比如抢单失败后退回），这里仍展示已支付信息。
+              if (summary.order.status === "OPEN" && role === "PROVIDER") {
+                renderBlocked("保证金已缴纳，但订单已不在大厅（可能被别人抢先接走）。这笔钱会在结算时退回，可联系管理员处理。");
+                return;
+              }
+              renderDone(summary.payment);
+              return;
+            }
+            if (role === "BUYER" && summary.order.status !== "PENDING_DEPOSIT" && summary.order.status !== "OPEN") {
+              renderBlocked("订单当前状态不需要缴纳发布保证金（" + (STATUS_TEXT[summary.order.status] || summary.order.status) + "）。");
+              return;
+            }
+            if (role === "PROVIDER" && summary.order.status !== "OPEN") {
+              renderBlocked("订单已被接走或已关闭，不能再接单（" + (STATUS_TEXT[summary.order.status] || summary.order.status) + "）。");
+              return;
+            }
+            amountCents = summary.payment && summary.payment.status === "PENDING"
+              ? summary.payment.amountCents
+              : summary.requiredCents;
+            render();
+          } catch {
+            renderBlocked("网络错误，请刷新重试。");
+          }
+        }
+
+        // 先确认登录态再请求订单汇总：匿名用户直接跳登录，不在控制台留下 401。
+        // AppNav.ready 复用了导航脚本已经发过的那次 /api/auth/me，不会重复请求。
+        function boot() {
+          const nav = window.AppNav;
+          if (nav && nav.ready && typeof nav.ready.then === "function") {
+            nav.ready.then(function (user) {
+              if (!user) {
+                goLogin();
+                return;
+              }
+              load();
+            });
+            return;
+          }
+          load();
+        }
+        if (window.AppNav) {
+          boot();
+        } else if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", boot, { once: true });
+        } else {
+          boot();
+        }
+      })();
+    </script>
+  </body>
+</html>

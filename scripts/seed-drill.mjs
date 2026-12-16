@@ -29,12 +29,12 @@ import { getThread as getMessageThread, sendMessage } from '../src/messages/serv
 import {
   addOrderProof,
   cancelOrder,
-  claimOrder,
   completeOrder,
   createOrder,
   startOrder,
 } from '../src/orders/service.mjs';
 import { readStore as readOrders } from '../src/orders/store.mjs';
+import { claimWithDeposit, ensureBuyerDeposit } from './lib/deposits.mjs';
 import { submitReview } from '../src/reviews/service.mjs';
 import { readStore as readReviews } from '../src/reviews/store.mjs';
 import { appearanceOf, updateAppearance } from '../src/profile/service.mjs';
@@ -69,6 +69,7 @@ if (dataDir) {
     ['NOTIFICATIONS_DATA_FILE', 'notifications.json'],
     ['SOCIAL_DATA_FILE', 'social.json'],
     ['PROFILES_DATA_FILE', 'profiles.json'],
+    ['PAYMENTS_DATA_FILE', 'payments.json'],
     ['UPLOAD_INDEX_FILE', 'uploads-index.json'],
   ]) {
     process.env[key] = join(dir, file);
@@ -456,6 +457,8 @@ async function run() {
   const created = [];
   for (const plan of ORDER_PLAN) {
     const result = await ensureOrder({ buyerId: ids[plan.buyer], plan });
+    // 缴发布保证金，订单才会进大厅；否则后面的 claim 步骤会因为状态不是 OPEN 被跳过。
+    await ensureBuyerDeposit({ orderId: result.order.id, userId: ids[plan.buyer] });
     created.push({ plan, orderId: result.order.id });
   }
 
@@ -467,7 +470,7 @@ async function run() {
       if (!snapshot) continue;
 
       if (action === 'claim' && snapshot.status === 'OPEN') {
-        await claimOrder({ orderId, userId: actorId });
+        await claimWithDeposit({ orderId, userId: actorId });
       } else if (action === 'start' && snapshot.status === 'CLAIMED') {
         await startOrder({ orderId, userId: actorId });
       } else if (action === 'proof') {

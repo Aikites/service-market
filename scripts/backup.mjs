@@ -2,7 +2,7 @@
 // scripts/backup.mjs —— 数据备份（data/*.json + data/uploads/ → backups/data-<时间戳>.tar.gz）。
 //
 // 只读源数据，不改任何 data 文件；归档里放 auth/forum/orders/messages/reviews/reports/risk/
-// notifications/social/profiles/shares 十一份 JSON 与 uploads/ 图片目录，外加一份 manifest.json
+// notifications/social/profiles/shares/payments 十二份 JSON 与 uploads/ 图片目录，外加一份 manifest.json
 // （生成时间、文件大小、sha256），方便确认备份是否完整。
 //
 // 图片在 JSON 里只存 /uploads/<name> 这个 URL，文件本体必须一起打包，
@@ -48,6 +48,7 @@ import { socialFilePath } from '../src/social/store.mjs';
 import { notificationsFilePath } from '../src/notify/store.mjs';
 import { profilesFilePath } from '../src/profile/store.mjs';
 import { sharesFilePath } from '../src/share/store.mjs';
+import { paymentsFilePath } from '../src/payments/store.mjs';
 import { NAME_RE, uploadDir } from '../src/uploads/service.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -91,6 +92,8 @@ const SOURCES = [
   // v26 / v27：转发记录与主页装扮也要一起备份，否则恢复后转发数清零、皮肤全丢。
   ['profiles.json', profilesFilePath()],
   ['shares.json', sharesFilePath()],
+  // v32：保证金流水是钱账，丢了就查不清谁缴过、退没退。
+  ['payments.json', paymentsFilePath()],
 ];
 
 // 只收符合命名规则、确实是普通文件的图片：上传目录里可能有误放的其他文件。

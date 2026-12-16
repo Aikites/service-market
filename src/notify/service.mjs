@@ -21,6 +21,8 @@ export const NOTIFY_TYPE = {
   PASSWORD_CHANGED: 'PASSWORD_CHANGED', // 密码被重置 / 修改
   REALNAME_APPROVED: 'REALNAME_APPROVED', // 实名认证通过
   REALNAME_REJECTED: 'REALNAME_REJECTED', // 实名认证被驳回
+  REALNAME_WITHDRAWN: 'REALNAME_WITHDRAWN', // 用户自助撤回实名信息
+  ACCOUNT_DELETION: 'ACCOUNT_DELETION', // 注销申请（管理员侧）/ 注销结果（用户侧）
 };
 
 // 每用户保留条数上限：单实例文件存储，控制单文件体积比精确归档更重要。

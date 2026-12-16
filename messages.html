@@ -86,7 +86,7 @@
             <span class="count" id="conv-count">—</span>
           </div>
           <div class="search">
-            <input id="search" type="search" placeholder="搜索用户昵称，发起新私信" autocomplete="off" />
+            <input id="search" type="search" placeholder="搜索用户昵称，发起新私信" autocomplete="off" aria-label="搜索用户昵称" />
             <div id="people" class="people hidden"></div>
           </div>
           <div class="conv-list" id="conv-list">
@@ -108,7 +108,7 @@
               <div class="state">从左侧选一个会话，或者搜索用户发起新私信。</div>
             </div>
             <div class="composer hidden" id="composer">
-              <textarea id="input" maxlength="1000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+              <textarea id="input" maxlength="1000" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息内容"></textarea>
               <div class="attach-chip hidden" id="attach-chip"></div>
               <div class="order-pick hidden" id="order-pick">
                 <div class="order-pick-head">
@@ -134,6 +134,14 @@
         "use strict";
 
         const $ = (id) => document.getElementById(id);
+
+        // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
+        function confirmDialog(opts) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(opts);
+          const text = (opts.title ? opts.title + "：" : "") + (opts.description || "");
+          return Promise.resolve(window.confirm(text));
+        }
+
         let me = null;
         let peerId = null;
         let peerName = "";
@@ -398,9 +406,20 @@
           if (!peerId) return;
           const action = blockedState.byMe ? "取消拉黑" : "拉黑";
           if (blockedState.byMe) {
-            if (!window.confirm("取消拉黑后，双方可以重新发送消息。确认？")) return;
-          } else if (!window.confirm("拉黑后双方都不能再发消息，历史记录仍保留。确认拉黑 " + peerName + "？")) {
-            return;
+            const ok = await confirmDialog({
+              title: "取消拉黑",
+              description: "取消拉黑后，双方可以重新发送消息。确认？",
+              confirmText: "确认取消拉黑",
+            });
+            if (!ok) return;
+          } else {
+            const ok = await confirmDialog({
+              title: "拉黑对方",
+              description: "拉黑后双方都不能再发消息，历史记录仍保留。确认拉黑 " + peerName + "？",
+              confirmText: "确认拉黑",
+              danger: true,
+            });
+            if (!ok) return;
           }
 
           $("block-btn").disabled = true;
@@ -421,9 +440,18 @@
 
         async function reportPeer() {
           if (!peerId) return;
-          const input = window.prompt("请填写举报理由（2–200 字），例如：持续发送骚扰信息", "");
+          const input = typeof window.askText === "function"
+            ? await window.askText({
+                title: "举报这个用户",
+                description: "写清楚发生了什么（2–200 字），管理员会据此处理。",
+                placeholder: "例如：持续发送骚扰信息",
+                minLength: 2,
+                maxLength: 200,
+                confirmText: "提交举报",
+              })
+            : window.prompt("请填写举报理由（2–200 字），例如：持续发送骚扰信息", "");
           if (input === null) return;
-          const reason = input.trim();
+          const reason = String(input).trim();
           if (reason.length < 2) { setMessage("举报理由至少 2 个字", "error"); return; }
 
           $("report-btn").disabled = true;
@@ -647,6 +675,7 @@
         })();
       })();
     </script>
+  <script src="/assets/dialog.js" defer></script>
   <script src="/assets/notify.js" defer></script>
   </body>
 </html>

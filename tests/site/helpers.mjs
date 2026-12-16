@@ -39,9 +39,14 @@ export async function startServer(extraEnv = {}) {
     SOCIAL_DATA_FILE: join(dir, 'social.json'),
     SHARES_DATA_FILE: join(dir, 'shares.json'),
     PROFILES_DATA_FILE: join(dir, 'profiles.json'),
+    FAVORITES_DATA_FILE: join(dir, 'favorites.json'),
+    PAYMENTS_DATA_FILE: join(dir, 'payments.json'),
     // 老用例只关心交易规则本身，实名门禁另有 tests/site/realname.test.mjs 专门覆盖。
     // 需要门禁的用例在 startServer({ REALNAME_REQUIRED: '1' }) 里显式打开。
     REALNAME_REQUIRED: '0',
+    // 保证金同理：默认关掉，避免几十个老用例都要先缴一遍钱；
+    // tests/site/deposit.test.mjs 用 DEPOSIT_REQUIRED: '1' 专门覆盖缴/退/没收。
+    DEPOSIT_REQUIRED: '0',
     UPLOAD_DIR: join(dir, 'uploads'),
     // 归属索引必须一起指到临时目录，否则测试会把配额账本写进仓库 data/。
     UPLOAD_INDEX_FILE: join(dir, 'uploads.json'),
@@ -138,6 +143,8 @@ export function registerUser(base, overrides = {}) {
     name: overrides.name || '论坛测试用户',
     email,
     password: overrides.password || TEST_PASSWORD,
+    // 前端注册页必勾协议，测试默认跟随；要测「没勾」就在 body 里显式传 false。
+    acceptTerms: true,
     ...overrides.body,
   }).then(async (response) => ({
     response,

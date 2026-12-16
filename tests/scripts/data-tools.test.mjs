@@ -156,6 +156,7 @@ describe('数据备份', () => {
       SOCIAL_DATA_FILE: join(source, 'social.json'),
       PROFILES_DATA_FILE: join(source, 'profiles.json'),
       SHARES_DATA_FILE: join(source, 'shares.json'),
+      PAYMENTS_DATA_FILE: join(source, 'payments.json'),
       // 备份会顺带打包图片目录，这里指向不存在的路径，避免把仓库 data/uploads 卷进用例
       UPLOAD_DIR: join(dir, 'no-uploads'),
     };
@@ -177,7 +178,7 @@ describe('数据备份', () => {
     const latest = archives.sort().at(-1);
     const listed = spawnSync('tar', ['-tzf', latest], { cwd: outDir, encoding: 'utf8' });
     expect(listed.status).toBe(0);
-    for (const name of ['auth.json', 'forum.json', 'orders.json', 'messages.json', 'reviews.json', 'manifest.json']) {
+    for (const name of ['auth.json', 'forum.json', 'orders.json', 'messages.json', 'reviews.json', 'payments.json', 'manifest.json']) {
       expect(listed.stdout).toContain(name);
     }
 
@@ -191,6 +192,7 @@ describe('数据备份', () => {
       'messages.json',
       'notifications.json',
       'orders.json',
+      'payments.json',
       'reviews.json',
     ]);
     expect(parsed.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256))).toBe(true);

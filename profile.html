@@ -218,10 +218,20 @@
           </div>
           <div class="hero-actions" id="hero-actions">
             <button class="btn hidden" id="follow" type="button">关注</button>
+            <button class="ghost hidden" id="report-user" type="button">举报</button>
           </div>
         </div>
         <div class="stats" id="stats"></div>
       </header>
+
+      <section class="panel hidden" id="missing" style="text-align:center;padding:36px 20px">
+        <h2 style="margin:0 0 8px;font-size:20px">没有找到这个用户</h2>
+        <p class="hint" style="margin:0 0 18px">账号可能已经注销，或者链接里的地址写错了。</p>
+        <p style="margin:0;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <a class="btn" href="/forum">返回论坛</a>
+          <a class="ghost" href="/hall">去发单广场</a>
+        </p>
+      </section>
 
       <div class="layout">
         <div class="main-col">
@@ -270,6 +280,31 @@
               <p class="hint">只保存前 3 后 4 的掩码与不可逆指纹，不存原号。审核通过后才能发单与接单。</p>
               <div><button class="btn" type="submit" id="realname-submit" style="width: 100%">提交审核</button></div>
             </form>
+            <button class="ghost hidden" type="button" id="realname-withdraw" style="margin-top: 10px">撤回实名信息</button>
+          </section>
+
+          <section class="panel hidden" id="security">
+            <h2>账号安全</h2>
+            <form class="rn-form" id="password-form" autocomplete="off">
+              <label>当前密码<input id="pw-current" type="password" autocomplete="current-password" required /></label>
+              <label>新密码<input id="pw-new" type="password" autocomplete="new-password" minlength="8" maxlength="72" required /></label>
+              <label>再输一次<input id="pw-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="72" required /></label>
+              <p class="hint">至少 8 位，别用生日、手机号或 123456 这类常见密码。改密后其它设备会退出登录。</p>
+              <div><button class="btn" type="submit" id="pw-submit" style="width: 100%">修改密码</button></div>
+            </form>
+            <div style="margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px">
+              <p class="hint" id="deletion-text"></p>
+              <div class="rn-form" id="deletion-actions" style="margin-top: 8px"></div>
+              <form class="rn-form hidden" id="deletion-form" autocomplete="off">
+                <label>当前密码<input id="deletion-password" type="password" autocomplete="current-password" required /></label>
+                <label>注销原因（选填）<input id="deletion-reason" maxlength="200" placeholder="例如：不再需要这个账号" /></label>
+                <p class="hint">提交后进入 30 天冷静期，期间随时能撤销；到期由管理员清理账号数据。</p>
+                <div style="display: flex; gap: 8px">
+                  <button class="btn" type="submit" style="flex: 1 1 0">确认提交</button>
+                  <button class="ghost" type="button" id="deletion-dismiss" style="flex: 1 1 0">先不注销</button>
+                </div>
+              </form>
+            </div>
           </section>
 
           <section class="panel">
@@ -304,8 +339,8 @@
             <input type="file" id="cover-file" accept="image/*" hidden />
           </div>
           <p class="hint">横图更合适（建议 1600×500），上传后自动压缩并去掉照片里的位置信息。</p>
-          <label class="slider">模糊<input type="range" id="blur" min="0" max="20" step="1" /><output id="blur-val">0</output></label>
-          <label class="slider">遮罩<input type="range" id="overlay" min="0" max="0.8" step="0.05" /><output id="overlay-val">35%</output></label>
+          <label class="slider">模糊<input type="range" id="blur" min="0" max="20" step="1" aria-label="背景模糊程度" /><output id="blur-val">0</output></label>
+          <label class="slider">遮罩<input type="range" id="overlay" min="0" max="0.8" step="0.05" aria-label="背景遮罩浓度" /><output id="overlay-val">35%</output></label>
           <div class="seg" id="align-seg">
             <button type="button" data-align="top">上对齐</button>
             <button type="button" data-align="center">居中</button>
@@ -330,7 +365,7 @@
 
         <section>
           <h3>个性签名</h3>
-          <textarea id="bio-input" maxlength="60" rows="3" placeholder="用一句话介绍自己，比如擅长的领域、常出没的地方"></textarea>
+          <textarea id="bio-input" maxlength="60" rows="3" placeholder="用一句话介绍自己，比如擅长的领域、常出没的地方" aria-label="个人简介"></textarea>
           <p class="hint"><span id="bio-count">0</span> / 60</p>
         </section>
 
@@ -345,6 +380,14 @@
     <script>
       (function () {
         const $ = (id) => document.getElementById(id);
+
+        // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
+        function confirmDialog(opts) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(opts);
+          const text = (opts.title ? opts.title + "：" : "") + (opts.description || "");
+          return Promise.resolve(window.confirm(text));
+        }
+
         const parts = window.location.pathname.split("/").filter(Boolean);
         let userId = parts[0] === "u" ? decodeURIComponent(parts[1] || "") : new URLSearchParams(location.search).get("id") || "";
         let me = null;
@@ -514,8 +557,11 @@
           // 先定样式再切 hidden：className 整串赋值会把 hidden 一起抹掉。
           follow.className = "btn" + (data.following ? " muted" : "");
           follow.classList.toggle("hidden", !canFollow);
-          // 不能关注时整行一起收起：空容器在移动端会多占一行高度。
-          $("hero-actions").classList.toggle("hidden", !canFollow);
+          // 举报按钮：登录了、不是自己、账号未被封禁时才出现（被封禁的交给管理员处理）。
+          const canReport = Boolean(me) && !data.isSelf && data.status !== "BANNED";
+          $("report-user").classList.toggle("hidden", !canReport);
+          // 两个按钮都不可用时整行收起：空容器在移动端会多占一行高度。
+          $("hero-actions").classList.toggle("hidden", !canFollow && !canReport);
         }
 
         function renderThreads(list) {
@@ -537,11 +583,24 @@
           $("threads-empty").classList.toggle("hidden", list.length > 0);
         }
 
+        // 用户不存在：整页换成空状态卡片，不要留着「正在加载…」骨架和 0 统计。
+        function showProfileMissing() {
+          document.title = "用户不存在 · 发单平台";
+          document.querySelector(".hero").classList.add("hidden");
+          document.querySelector(".layout").classList.add("hidden");
+          $("missing").classList.remove("hidden");
+        }
+
         async function loadProfile() {
           const response = await fetch("/api/users/" + encodeURIComponent(userId) + "/profile", {
             headers: { accept: "application/json" },
           });
           const payload = await response.json().catch(() => ({}));
+          if (response.status === 404) {
+            const error = new Error("用户不存在");
+            error.profileMissing = true;
+            throw error;
+          }
           if (!response.ok || !payload.ok) throw new Error(payload.error || "资料加载失败");
           renderProfile(payload.profile);
         }
@@ -623,8 +682,10 @@
         async function refreshAuth() {
           try {
             const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
-            if (!response.ok) throw new Error("anonymous");
-            me = (await response.json()).user;
+            const payload = await response.json().catch(() => ({}));
+            // 现在匿名请求返 200 + user:null（不再是 401），两种都要按「未登录」处理。
+            if (!response.ok || !payload.user) throw new Error("anonymous");
+            me = payload.user;
             if (!userId) {
               userId = me.id;
               history.replaceState(null, "", "/u/" + encodeURIComponent(me.id));
@@ -638,10 +699,18 @@
             }
           } catch {
             me = null;
-            if (!userId) setMessage("请先登录后查看自己的主页。", "error");
+            if (!userId) {
+              // 看自己的主页（/profile）却没登录：跳登录页，别停在「正在加载…」。
+              // 看他人主页（/u/:id）匿名仍可浏览，只有 userId 为空时才跳。
+              window.location.replace("/login?next=" + encodeURIComponent("/profile"));
+              return;
+            }
           }
-          // 装扮按钮只在自己的主页出现。
-          $("open-dresser").classList.toggle("hidden", !(me && userId === me.id));
+          // 装扮与账号安全只在自己的主页出现。
+          const isSelf = Boolean(me && userId === me.id);
+          $("open-dresser").classList.toggle("hidden", !isSelf);
+          $("security").classList.toggle("hidden", !isSelf);
+          if (isSelf) renderDeletion(me.deletionScheduledAt || null);
         }
 
         async function loadRealname() {
@@ -652,6 +721,8 @@
           $("realname").classList.remove("hidden");
           const form = $("realname-form");
           const state = $("realname-state");
+          const withdrawBtn = $("realname-withdraw");
+          withdrawBtn.classList.add("hidden");
           let detail = { status: me.realnameStatus || "NONE" };
           try {
             const response = await fetch("/api/auth/realname", { headers: { accept: "application/json" } });
@@ -663,10 +734,12 @@
 
           if (detail.status === "APPROVED") {
             $("realname-text").textContent =
-              "已通过实名认证" + (detail.idMasked ? "（证件 " + detail.idMasked + "）" : "") + "，可以正常发单与接单。";
+              "已通过实名认证" + (detail.idMasked ? "（证件 " + detail.idMasked + "）" : "") +
+              "，可以正常发单与接单。撤回后姓名与证件信息会被清除，发单与接单功能同步关闭。";
             state.textContent = "已实名";
             state.className = "badge ok";
             form.classList.add("hidden");
+            withdrawBtn.classList.remove("hidden");
             return;
           }
           if (detail.status === "PENDING") {
@@ -688,6 +761,38 @@
           state.textContent = "未实名";
           state.className = "badge";
           form.classList.remove("hidden");
+        }
+
+        async function withdrawRealname() {
+          const ok = await confirmDialog({
+            title: "撤回实名信息",
+            description:
+              "撤回后将清除你的姓名、证件掩码与指纹，发单与接单功能同步关闭；有未结束的订单时需先完成或取消。撤回不影响撤回前已进行的处理，确定继续？",
+            confirmText: "确认撤回",
+            danger: true,
+          });
+          if (!ok) return;
+          const button = $("realname-withdraw");
+          button.disabled = true;
+          try {
+            const response = await fetch("/api/auth/realname", {
+              method: "DELETE",
+              headers: { accept: "application/json" },
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.status === 401) {
+              window.location.replace("/login?next=" + encodeURIComponent("/profile"));
+              return;
+            }
+            if (!response.ok || !payload.ok) throw new Error(payload.error || "撤回失败");
+            me = Object.assign({}, me, { realnameStatus: "NONE", realnameMasked: "" });
+            setMessage("已撤回实名信息，姓名与证件资料已清除。", "ok");
+            await loadRealname();
+          } catch (error) {
+            setMessage(error.message || "撤回失败，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
         }
 
         async function submitRealname(event) {
@@ -717,6 +822,166 @@
             setMessage(error.message || "提交失败，请稍后再试", "error");
           } finally {
             button.disabled = false;
+          }
+        }
+
+        // 举报用户：复用私信模块的举报接口（kind=USER），进后台同一个队列。
+        async function reportUser() {
+          const button = $("report-user");
+          const input = typeof window.askText === "function"
+            ? await window.askText({
+                title: "举报这个用户",
+                description: "写清楚发生了什么（2–200 字），管理员会据此处理。恶意举报会影响你的账号。",
+                placeholder: "例如：收了钱不干活，私信不回",
+                minLength: 2,
+                maxLength: 200,
+                confirmText: "提交举报",
+                danger: true,
+              })
+            : window.prompt("请填写举报理由（2–200 字）", "");
+          if (input === null) return;
+          const reason = String(input).trim();
+          if (reason.length < 2) {
+            setMessage("举报理由至少 2 个字", "error");
+            return;
+          }
+          button.disabled = true;
+          try {
+            const response = await fetch("/api/messages/report/" + encodeURIComponent(userId), {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ reason }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "举报失败", "error");
+              return;
+            }
+            setMessage("举报已提交，管理员会尽快处理", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        // ---------- 账号安全：改密 / 注销 ----------
+
+        async function submitPassword(event) {
+          event.preventDefault();
+          const current = $("pw-current").value;
+          const next = $("pw-new").value;
+          const confirm = $("pw-confirm").value;
+          if (next !== confirm) {
+            setMessage("两次输入的新密码不一致", "error");
+            return;
+          }
+          if (next === current) {
+            setMessage("新密码不能和当前密码相同", "error");
+            return;
+          }
+          const button = $("pw-submit");
+          button.disabled = true;
+          setMessage("正在修改密码…");
+          try {
+            const response = await fetch("/api/auth/change-password", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ currentPassword: current, newPassword: next }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.status === 401) {
+              window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+              return;
+            }
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "修改失败", "error");
+              return;
+            }
+            $("password-form").reset();
+            setMessage("密码已修改，其它设备已退出登录", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
+        function renderDeletion(scheduledAt) {
+          const text = $("deletion-text");
+          const actions = $("deletion-actions");
+          actions.textContent = "";
+          if (scheduledAt) {
+            text.textContent = "注销申请已提交，计划于 " + formatDate(scheduledAt) +
+              " 执行。期间账号可以正常使用，也可以随时撤销。";
+            const undo = document.createElement("button");
+            undo.type = "button";
+            undo.className = "ghost";
+            undo.textContent = "撤销注销申请";
+            undo.addEventListener("click", cancelDeletion);
+            actions.appendChild(undo);
+            return;
+          }
+          text.textContent = "注销后用户名下的订单、帖子会按隐私政策清理，且不可恢复。提交后有 30 天冷静期。";
+          const start = document.createElement("button");
+          start.type = "button";
+          start.className = "ghost";
+          start.id = "deletion-start";
+          start.textContent = "申请注销账号";
+          start.addEventListener("click", function () {
+            start.classList.add("hidden");
+            $("deletion-form").classList.remove("hidden");
+            $("deletion-password").focus();
+          });
+          actions.appendChild(start);
+        }
+
+        async function submitDeletion(event) {
+          event.preventDefault();
+          const password = $("deletion-password").value;
+          if (!password) {
+            setMessage("请输入当前密码确认", "error");
+            return;
+          }
+          setMessage("正在提交注销申请…");
+          try {
+            const response = await fetch("/api/auth/deletion-request", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({ password, reason: $("deletion-reason").value }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "提交失败", "error");
+              return;
+            }
+            $("deletion-form").reset();
+            $("deletion-form").classList.add("hidden");
+            me = payload.user;
+            renderDeletion(payload.user.deletionScheduledAt);
+            setMessage("注销申请已提交，30 天内可随时撤销", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          }
+        }
+
+        async function cancelDeletion() {
+          try {
+            const response = await fetch("/api/auth/deletion-cancel", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: "{}",
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "撤销失败", "error");
+              return;
+            }
+            me = payload.user;
+            renderDeletion(null);
+            setMessage("已撤销注销申请", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
           }
         }
 
@@ -849,8 +1114,8 @@
         function processImage(file, options) {
           const config = options || {};
           return new Promise((resolve, reject) => {
-            if (file.size > 12 * 1024 * 1024) {
-              reject(new Error("图片不能超过 12MB"));
+            if (file.size > 8 * 1024 * 1024) {
+              reject(new Error("图片不能超过 8MB，请先压缩或裁剪"));
               return;
             }
             const image = new Image();
@@ -886,7 +1151,8 @@
             };
             image.onerror = () => {
               URL.revokeObjectURL(objectUrl);
-              reject(new Error("图片读取失败，换一张试试"));
+              const heic = /heic|heif/i.test((file.type || "") + " " + (file.name || ""));
+              reject(new Error(heic ? "HEIC 照片浏览器无法转换，请用 JPG/PNG 或在手机浏览器里上传" : "图片读取失败，换一张试试"));
             };
             image.src = objectUrl;
           });
@@ -967,7 +1233,13 @@
         }
 
         async function resetSkin() {
-          if (!window.confirm("恢复默认装扮？自定义的背景图和头像会被删除。")) return;
+          const ok = await confirmDialog({
+            title: "恢复默认装扮",
+            description: "恢复默认装扮？自定义的背景图和头像会被删除。",
+            confirmText: "恢复默认",
+            danger: true,
+          });
+          if (!ok) return;
           const button = $("reset-skin");
           button.disabled = true;
           try {
@@ -1045,7 +1317,15 @@
         });
 
         $("follow").addEventListener("click", toggleFollow);
+        $("password-form").addEventListener("submit", submitPassword);
+        $("deletion-form").addEventListener("submit", submitDeletion);
+        $("deletion-dismiss").addEventListener("click", function () {
+          $("deletion-form").classList.add("hidden");
+          $("deletion-start").classList.remove("hidden");
+        });
+        $("report-user").addEventListener("click", reportUser);
         $("realname-form").addEventListener("submit", submitRealname);
+        $("realname-withdraw").addEventListener("click", withdrawRealname);
         $("verify-send").addEventListener("click", async () => {
           const button = $("verify-send");
           button.disabled = true;
@@ -1076,7 +1356,10 @@
           .then(() => loadDresserData())
           .then(() => (userId ? loadProfile() : null))
           .then(() => loadRealname())
-          .catch((error) => setMessage(error.message, "error"))
+          .catch((error) => {
+            if (error && error.profileMissing) showProfileMissing();
+            else setMessage(error.message, "error");
+          })
           .finally(() => {
             if (location.hash === "#skin" && me && userId === me.id) openDresser();
             if (location.hash === "#realname") {
@@ -1086,6 +1369,7 @@
           });
       })();
     </script>
-    <script src="/assets/notify.js" defer></script>
+    <script src="/assets/dialog.js" defer></script>
+  <script src="/assets/notify.js" defer></script>
   </body>
 </html>

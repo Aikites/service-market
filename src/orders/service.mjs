@@ -1,7 +1,9 @@
 // src/orders/service.mjs —— 打车式抢单业务逻辑（不碰 HTTP，只抛 HttpError）。
 //
 // 规则（tasks/T-004.md §4/§5）：
-//   - 发单方创建 OPEN 订单，价格固定，不做报价/评分；
+//   - 发单方创建订单，价格固定，不做报价/评分；
+//   - 发单与接单都要缴保证金（不低于 10 元）：发单先落 PENDING_DEPOSIT，
+//     缴完才进 OPEN 出现在大厅；接单必须先有一笔 PAID 的接单保证金；
 //   - 服务商先到先得：条件检查 + JSON store 串行队列，保证只有一个 provider；
 //   - 发单方不能接自己的单；未登录由 routes 层拦截；
 //   - 状态机 OPEN -> CLAIMED -> IN_PROGRESS -> COMPLETED，OPEN/CLAIMED -> CANCELLED；
@@ -32,6 +34,14 @@ import { assertTransition, isBreach } from './status.mjs';
 import { mutateStore, newOrderId, readStore } from './store.mjs';
 import { assertOrderId, MAX_ORDER_PROOFS, normalizeOrderImages, validateCreateOrder } from './validation.mjs';
 import { reclaimUploads } from '../uploads/reclaim.mjs';
+import {
+  DEPOSIT_MIN_CENTS,
+  depositEnabled,
+  findPaidDeposit,
+  findPaymentById,
+  normalizeDepositCents,
+  settleOrderDeposits,
+} from '../payments/service.mjs';
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);
@@ -41,6 +51,8 @@ function positiveNumber(value, fallback) {
 // 超时阈值可用环境变量覆盖，测试里设小值即可验证扫单逻辑。
 const OPEN_TTL_MS = positiveNumber(process.env.ORDER_OPEN_TTL_HOURS, 168) * 60 * 60 * 1000;
 const CLAIM_TTL_MS = positiveNumber(process.env.ORDER_CLAIM_TTL_HOURS, 24) * 60 * 60 * 1000;
+// 待缴保证金的单不会出现在大厅，也不该无限期挂着：24 小时后自动关闭，让发单方重新发起。
+const DEPOSIT_TTL_MS = positiveNumber(process.env.ORDER_DEPOSIT_TTL_HOURS, 24) * 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = (() => {
   const parsed = Number(process.env.ORDER_SWEEP_INTERVAL_MS);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60_000;
@@ -111,6 +123,19 @@ function assertOrderEditable(order, users, userId) {
   throw new HttpError(409, lock);
 }
 
+// 订单里只存保证金快照（paymentId 是审计线索），状态以 payments 流水为准、写时镜像过来。
+// 对外只给"谁缴了多少、现在是什么状态"，paymentId 不给前端——那是内部单号。
+function publicDeposit(slot) {
+  if (!slot || typeof slot !== 'object') return null;
+  return {
+    amountCents: Number(slot.amountCents) || 0,
+    status: typeof slot.status === 'string' ? slot.status : 'UNPAID',
+    paidAt: slot.paidAt || null,
+    refundedAt: slot.refundedAt || null,
+    forfeitedAt: slot.forfeitedAt || null,
+  };
+}
+
 // 订单对外的统一形状。
 // viewerId 传 null 表示匿名访客：此时不下发 buyerId/providerId（以及 lastProviderId），
 // 因为"用户 id + 找人"能精确定位并骚扰某个人；昵称足够展示。
@@ -156,6 +181,12 @@ function publicOrder(order, users, { viewerId = null } = {}) {
         }))
       : [],
     priceCents: order.priceCents,
+    // 保证金：发单侧金额由发单方在 10 元起自愿多缴，接单侧按最低标准预缴。
+    depositRequired: depositEnabled(),
+    depositCents: Number(order.depositCents) || DEPOSIT_MIN_CENTS,
+    depositMinCents: DEPOSIT_MIN_CENTS,
+    buyerDeposit: publicDeposit(order.deposits && order.deposits.buyer),
+    providerDeposit: publicDeposit(order.deposits && order.deposits.provider),
     scheduledAt: order.scheduledAt || null,
     status: order.status,
     createdAt: order.createdAt,
@@ -193,6 +224,33 @@ function findOrder(store, orderId) {
   const order = store.orders.find((item) => item.id === orderId);
   if (!order) throw new HttpError(404, '订单不存在');
   return order;
+}
+
+// 保证金结算：支付流水是唯一账本，先改流水，再把状态镜像回订单快照。
+// 订单状态机已经落盘，所以这里两步都失败也只记日志——不能让退款失败把取消/完成回滚。
+async function settleDepositsForOrder(
+  orderId,
+  { roles = ['BUYER', 'PROVIDER'], forfeitRoles = [], reason = null } = {}
+) {
+  if (!depositEnabled()) return;
+  try {
+    const updated = await settleOrderDeposits({ orderId, roles, forfeitRoles, reason });
+    if (!updated.length) return;
+    const byRole = new Map(updated.map((payment) => [payment.role, payment]));
+    await mutateStore((store) => {
+      const order = store.orders.find((item) => item.id === orderId);
+      if (!order || !order.deposits) return;
+      for (const [role, payment] of byRole) {
+        const slot = order.deposits[role === 'BUYER' ? 'buyer' : 'provider'];
+        if (!slot) continue;
+        slot.status = payment.status;
+        slot.refundedAt = payment.refundedAt || null;
+        slot.forfeitedAt = payment.forfeitedAt || null;
+      }
+    });
+  } catch (error) {
+    console.error('[orders] 保证金结算失败:', error && error.message ? error.message : error);
+  }
 }
 
 const SORT_IDS = ['latest', 'price_desc', 'price_asc', 'soon'];
@@ -276,7 +334,13 @@ export async function sweepExpiredOrders({ force = false } = {}) {
     const claimed = Date.parse(order.claimedAt || order.updatedAt || order.createdAt);
     return Number.isFinite(claimed) && now - claimed >= CLAIM_TTL_MS;
   };
-  if (!snapshot.some((order) => expiredOpen(order) || expiredClaim(order))) {
+  // 待缴保证金的单没人看得见，也就没人会来"催"它：到点直接关掉。
+  const expiredDeposit = (order) => {
+    if (order.status !== 'PENDING_DEPOSIT') return false;
+    const created = Date.parse(order.createdAt);
+    return Number.isFinite(created) && now - created >= DEPOSIT_TTL_MS;
+  };
+  if (!snapshot.some((order) => expiredOpen(order) || expiredClaim(order) || expiredDeposit(order))) {
     lastSweepAt = now;
     return { changed: 0, closed: 0, released: 0, noStart: 0 };
   }
@@ -291,8 +355,30 @@ export async function sweepExpiredOrders({ force = false } = {}) {
     const noStart = [];
     // 待发的通知同理：通知有自己的写队列，一律攒到锁外发。
     const notices = [];
+    // 保证金结算也必须在锁外做（payments 有自己的写队列），这里只记单号。
+    const refundBuyer = [];
+    const refundProvider = [];
 
     for (const order of store.orders) {
+      if (expiredDeposit(order)) {
+        order.status = 'CANCELLED';
+        order.cancelledAt = at;
+        order.cancelledBy = 'SYSTEM';
+        order.cancelReason = '超时未缴纳发布保证金，系统自动关闭';
+        order.autoClosed = true;
+        order.updatedAt = at;
+        closed += 1;
+        notices.push({
+          userId: order.buyerId,
+          type: NOTIFY_TYPE.ORDER_CANCELLED,
+          title: '订单已自动关闭',
+          body: `「${order.title}」超时未缴纳保证金，已自动关闭；需要的话可以重新发单`,
+          link: `/orders/${order.id}`,
+          mergeKey: order.id,
+          meta: { orderId: order.id },
+        });
+        continue;
+      }
       if (expiredOpen(order)) {
         order.status = 'CANCELLED';
         order.cancelledAt = at;
@@ -301,6 +387,7 @@ export async function sweepExpiredOrders({ force = false } = {}) {
         order.autoClosed = true;
         order.updatedAt = at;
         closed += 1;
+        refundBuyer.push(order.id);
         notices.push({
           userId: order.buyerId,
           type: NOTIFY_TYPE.ORDER_CANCELLED,
@@ -341,10 +428,11 @@ export async function sweepExpiredOrders({ force = false } = {}) {
           meta: { orderId: order.id },
         });
         released += 1;
+        refundProvider.push(order.id);
       }
     }
 
-    return { changed: closed + released, closed, released, noStart, notices };
+    return { changed: closed + released, closed, released, noStart, notices, refundBuyer, refundProvider };
   });
 
   // §3.7 记账放在写锁之外逐个做：风控写失败不影响「已经放回大厅」这个事实，只记服务端日志。
@@ -359,6 +447,14 @@ export async function sweepExpiredOrders({ force = false } = {}) {
   // 超时关闭 / 自动释放都要告诉发单方：单子自己动了，不通知就只能靠反复刷页面。
   for (const item of result.notices || []) {
     await notifyQuietly(item);
+  }
+
+  // 保证金跟着单子一起退：超时关闭退发单方，超时未开始退接单人（他还没提供服务，不该被扣）。
+  for (const orderId of result.refundBuyer || []) {
+    await settleDepositsForOrder(orderId, { roles: ['BUYER'], reason: '订单超时关闭，保证金退回' });
+  }
+  for (const orderId of result.refundProvider || []) {
+    await settleDepositsForOrder(orderId, { roles: ['PROVIDER'], reason: '接单超时未开始，保证金退回' });
   }
 
   return {
@@ -467,6 +563,10 @@ export async function createOrder({ buyerId, body }) {
   assertRealnameAllowed(buyerId);
   const data = validateCreateOrder(body);
   const images = normalizeOrderImages(body && body.images, { userId: buyerId }) || [];
+  // 保证金：发单方可以多缴，但不能低于 10 元；金额在建单时就落库，
+  // 支付页只按这个数收钱，避免"页面改一下就能少缴"。
+  const gated = depositEnabled();
+  const depositCents = gated ? normalizeDepositCents(body && body.depositCents) : DEPOSIT_MIN_CENTS;
   await sweepExpiredOrders();
   // 没选分类就按标题/描述推断，保证每条订单都能被分类筛选到。
   const category = data.category || inferCategory(data.title, data.description, data.location);
@@ -487,10 +587,18 @@ export async function createOrder({ buyerId, body }) {
       description: data.description,
       location: data.location,
       priceCents: data.priceCents,
+      depositCents,
+      // 保证金关闭时不写 deposits：老订单形状保持一致，前端也不用判"有没有这个字段"。
+      deposits: gated
+        ? {
+            buyer: { amountCents: depositCents, paymentId: null, status: 'UNPAID', paidAt: null },
+            provider: null,
+          }
+        : null,
       scheduledAt: data.scheduledAt,
       images,
       proofs: [],
-      status: 'OPEN',
+      status: gated ? 'PENDING_DEPOSIT' : 'OPEN',
       createdAt: now,
       claimedAt: null,
       startedAt: null,
@@ -503,11 +611,67 @@ export async function createOrder({ buyerId, body }) {
   });
 }
 
+// 发单方「支付完成」后的落库动作：PENDING_DEPOSIT -> OPEN。
+// 幂等：同一笔已确认的支付重复调用只返回最新订单，不会重复改状态。
+export async function applyBuyerDeposit({ orderId, userId, paymentId }) {
+  const id = assertOrderId(orderId);
+  if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
+  await sweepExpiredOrders();
+
+  const updated = await mutateStore((store) => {
+    const order = findOrder(store, id);
+    if (order.buyerId !== userId) throw new HttpError(403, '只有发单方可以缴纳发布保证金');
+    const paid = order.deposits && order.deposits.buyer;
+    if (order.status === 'OPEN' && paid && paid.status === 'PAID') return order;
+    if (order.status !== 'PENDING_DEPOSIT') {
+      throw new HttpError(409, '订单当前状态不需要缴纳发布保证金');
+    }
+    // 以支付流水为准：金额、支付时间都从流水取，不信前端传来的数字。
+    const payment = findPaymentById(paymentId);
+    if (
+      !payment ||
+      payment.status !== 'PAID' ||
+      payment.orderId !== id ||
+      payment.userId !== userId ||
+      payment.role !== 'BUYER'
+    ) {
+      throw new HttpError(409, '支付流水不匹配，请重新支付');
+    }
+    assertTransition(order.status, 'OPEN');
+    order.deposits = order.deposits && typeof order.deposits === 'object' ? order.deposits : { buyer: null, provider: null };
+    order.deposits.buyer = {
+      amountCents: payment.amountCents,
+      paymentId: payment.id,
+      status: 'PAID',
+      paidAt: payment.paidAt,
+      refundedAt: null,
+      forfeitedAt: null,
+    };
+    order.status = 'OPEN';
+    order.depositPaidAt = payment.paidAt;
+    order.updatedAt = payment.paidAt;
+    return order;
+  });
+
+  return publicOrder(updated, userDirectory(), { viewerId: userId });
+}
+
 export async function claimOrder({ orderId, userId }) {
   const id = assertOrderId(orderId);
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   // 接单同样要实名：没实名的人不能接单，也不能靠接单绕过发单的门槛。
   assertRealnameAllowed(userId);
+  // 订单不存在时直接 404：不能先报「请缴保证金」把人导去支付页，再发现单子没了。
+  if (!readStore().orders.some((item) => item.id === id)) throw new HttpError(404, '订单不存在');
+  // 接单保证金：没有 PAID 流水一律 402（前端据此把人导到支付页），
+  // 校验在写锁之前做——抢单窗口只有毫秒级，先查这笔钱不存在才值得开锁。
+  let deposit = null;
+  if (depositEnabled()) {
+    deposit = findPaidDeposit({ orderId: id, userId, role: 'PROVIDER' });
+    if (!deposit) {
+      throw new HttpError(402, `接单前需先缴纳接单保证金（不低于 ${DEPOSIT_MIN_CENTS / 100} 元）`);
+    }
+  }
   await sweepExpiredOrders();
 
   const updated = await mutateStore((store) => {
@@ -523,6 +687,19 @@ export async function claimOrder({ orderId, userId }) {
     order.providerId = userId;
     order.status = 'CLAIMED';
     order.claimedAt = at;
+    // 保证金快照：老订单（保证金关闭期建的）没有 deposits 字段，这里补上再写，
+    // 保证后续退款/没收都有据可查。
+    if (deposit) {
+      order.deposits = order.deposits && typeof order.deposits === 'object' ? order.deposits : { buyer: null, provider: null };
+      order.deposits.provider = {
+        amountCents: deposit.amountCents,
+        paymentId: deposit.id,
+        status: 'PAID',
+        paidAt: deposit.paidAt,
+        refundedAt: null,
+        forfeitedAt: null,
+      };
+    }
     // 抢单流水：放弃/被释放后仍然保留，用于「当日接单次数」与「同一单被多次接走」的统计。
     const events = Array.isArray(order.claims) ? order.claims : [];
     order.claims = events.concat({ providerId: userId, at }).slice(-30);
@@ -602,6 +779,9 @@ export async function completeOrder({ orderId, userId }) {
     console.error('[orders] 刷量标记失败:', error && error.message ? error.message : error);
   }
 
+  // 订单完成 = 双方都履约，保证金原路退回。
+  await settleDepositsForOrder(order.id, { roles: ['BUYER', 'PROVIDER'], reason: '订单已完成，保证金退回' });
+
   // 完成后最该被提醒的是接单人：不提醒就没人回来互评，评价率上不去。
   if (order.providerId) {
     await notifyQuietly({
@@ -628,7 +808,7 @@ export async function cancelOrder({ orderId, userId, reason }) {
   const result = await mutateStore((store) => {
     const order = findOrder(store, id);
     if (order.buyerId !== userId) throw new HttpError(403, '只有发单方可以取消');
-    if (!['OPEN', 'CLAIMED', 'IN_PROGRESS'].includes(order.status)) {
+    if (!['PENDING_DEPOSIT', 'OPEN', 'CLAIMED', 'IN_PROGRESS'].includes(order.status)) {
       throw new HttpError(409, '订单当前状态不能取消');
     }
     // 已开始服务的单涉及对方已投入的工作，取消必须说明原因。
@@ -668,6 +848,10 @@ export async function cancelOrder({ orderId, userId, reason }) {
       console.error('[orders] 取消记账失败:', error && error.message ? error.message : error);
     }
   }
+
+  // 取消即结算：发单方保证金退回；已接单时接单人保证金一并退回（主动取消不是他的错）。
+  // 结算失败只记日志，取消已经生效。
+  await settleDepositsForOrder(id, { roles: ['BUYER', 'PROVIDER'], reason: '订单已取消，保证金退回' });
 
   // 已接单后取消，接单人的时间已经投入：必须主动告诉他，否则只能靠刷页面发现单没了。
   if (result.previousStatus !== 'OPEN' && updated.providerId) {
@@ -759,6 +943,8 @@ export async function releaseOrder({ orderId, userId, reason, reasonCode = null 
 
   // 发单方视角：CLAIMED 放弃 → 单回到大厅，还能被别人接；IN_PROGRESS 退出 → 单被关闭，需要重发。
   if (result.phase === 'RELEASE') {
+    // 还没开始服务就放弃：接单人保证金退回，单子继续在大厅等下一个接单人。
+    await settleDepositsForOrder(id, { roles: ['PROVIDER'], reason: '接单人放弃，保证金退回' });
     await notifyQuietly({
       userId: result.order.buyerId,
       type: NOTIFY_TYPE.ORDER_RELEASED,
@@ -769,6 +955,12 @@ export async function releaseOrder({ orderId, userId, reason, reasonCode = null 
       meta: { orderId: result.order.id },
     });
   } else {
+    // 已经开始服务才跑路：接单人保证金没收，发单方的退回——这是保证金存在的意义。
+    await settleDepositsForOrder(id, {
+      roles: ['BUYER'],
+      forfeitRoles: ['PROVIDER'],
+      reason: '接单人中途跑路，其保证金没收',
+    });
     await notifyQuietly({
       userId: result.order.buyerId,
       type: NOTIFY_TYPE.ORDER_CANCELLED,
@@ -1027,7 +1219,7 @@ export async function deleteOrder({ orderId, userId }) {
     if (order.buyerId !== userId) throw new HttpError(403, '只能删除自己发布的订单');
     // 违约单是纠纷举证凭证：只冻结、不允许删除（§0.3）。
     if (isBreach(order.status)) throw new HttpError(409, '订单存在违约争议，不能删除');
-    if (order.status !== 'OPEN' && order.status !== 'CANCELLED') {
+    if (!['PENDING_DEPOSIT', 'OPEN', 'CANCELLED'].includes(order.status)) {
       throw new HttpError(409, '该订单当前不能删除，请先取消');
     }
 
@@ -1046,6 +1238,8 @@ export async function deleteOrder({ orderId, userId }) {
   });
 
   if (removed.length) reclaimUploads(removed);
+  // 删单前已缴的保证金要退：单子都没了，扣着这笔钱没有依据。
+  await settleDepositsForOrder(updated.id, { roles: ['BUYER', 'PROVIDER'], reason: '订单已删除，保证金退回' });
   return { orderId: updated.id, deleted: true };
 }
 
@@ -1081,6 +1275,14 @@ export async function markOrderBreach({ orderId, responsibility, adminId = null,
     order.updatedAt = at;
     return order;
   });
+
+  // 违约结算：责任方保证金没收，另一方退回。冻结单永远保留这条账，方便纠纷复盘。
+  await settleDepositsForOrder(
+    id,
+    who === 'BUYER'
+      ? { roles: ['PROVIDER'], forfeitRoles: ['BUYER'], reason: '判定发单方违约，其保证金没收' }
+      : { roles: ['BUYER'], forfeitRoles: ['PROVIDER'], reason: '判定接单方违约，其保证金没收' }
+  );
 
   return {
     order: publicOrder(updated, userDirectory(), { viewerId: adminId }),

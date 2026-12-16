@@ -19,6 +19,7 @@
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { currentUser, requireUser } from '../auth/middleware.mjs';
+import { createReport } from '../reports/service.mjs';
 import { reviewStateFor } from '../reviews/service.mjs';
 import { isDataError } from '../storage/data-error.mjs';
 import { CATEGORIES } from './categories.mjs';
@@ -59,6 +60,7 @@ const ROUTES = [
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/release$`), handle: handleRelease },
   { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/proofs$`), handle: handleProof },
   { method: 'DELETE', pattern: new RegExp(`^/api/orders/${ID}/proofs$`), handle: handleProofDelete },
+  { method: 'POST', pattern: new RegExp(`^/api/orders/${ID}/report$`), handle: handleReport },
 ];
 
 function clampInt(value, fallback, min, max) {
@@ -224,6 +226,28 @@ async function handleProofDelete(req, res, ctx) {
   const body = await readJsonBody(req);
   const order = await deleteOrderProof({ orderId: ctx.match[1], userId: user.id, url: body.url });
   return sendJson(res, 200, { ok: true, order });
+}
+
+// 订单纠纷举报：进后台「举报处理」队列，与帖子/用户举报同一张表。
+// 上下文快照标题与双方昵称，订单被删后后台仍能判断在说哪一单。
+async function handleReport(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  const body = await readJsonBody(req);
+  const order = await getOrder({ orderId: ctx.match[1], viewerId: user.id });
+  const report = await createReport({
+    kind: 'ORDER',
+    targetId: order.id,
+    reporterId: user.id,
+    reason: body && body.reason,
+    context: {
+      title: order.title,
+      status: order.status,
+      buyerName: order.buyerName || '',
+      providerName: order.providerName || '',
+    },
+  });
+  return sendJson(res, 201, { ok: true, report });
 }
 
 // 返回 true 表示请求已被订单路由接管。

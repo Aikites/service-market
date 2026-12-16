@@ -15,7 +15,6 @@
 //   - 白名单只豁免计数与限制，不豁免订单留档与投诉受理。
 
 import { HttpError } from '../auth/http.mjs';
-import { readStore as readAuthStore } from '../auth/store.mjs';
 import { readStore as readMessagesStore } from '../messages/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { readStore as readOrderStore } from '../orders/store.mjs';

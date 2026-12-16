@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/assets/nav.css" />
     <script src="/assets/nav.js" defer></script>
     <script src="/assets/share.js" defer></script>
+    <script src="/assets/dialog.js" defer></script>
     <script src="/assets/notify.js" defer></script>
     <style>
       :root { --bg:#080d1a; --panel:#111a2e; --soft:#0b1324; --line:#22304d; --text:#e8eefb; --muted:#93a4c3; --accent:#38bdf8; --good:#34d399; --bad:#fb7185; --warn:#fbbf24; --radius:16px; }
@@ -25,6 +26,7 @@
       .tag { padding:3px 8px; border:1px solid var(--line); border-radius:999px; background:rgba(8,13,26,.6); }
       .badge { padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700; }
       .badge[data-status="OPEN"] { color:var(--accent); background:rgba(56,189,248,.14); }
+      .badge[data-status="PENDING_DEPOSIT"] { color:var(--warn); background:rgba(251,191,36,.14); }
       .badge[data-status="CLAIMED"] { color:var(--warn); background:rgba(251,191,36,.14); }
       .badge[data-status="IN_PROGRESS"] { color:var(--warn); background:rgba(251,191,36,.2); }
       .badge[data-status="COMPLETED"] { color:var(--good); background:rgba(52,211,153,.14); }
@@ -94,10 +96,20 @@
     <script>
       (function () {
         const STATUS_TEXT = {
-          OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
+          PENDING_DEPOSIT: "待缴保证金", OPEN: "待接单", CLAIMED: "已接单", IN_PROGRESS: "进行中", COMPLETED: "已完成", CANCELLED: "已取消",
           BUYER_BREACH: "发单方违约", PROVIDER_BREACH: "接单方违约",
         };
+        // 保证金状态文案：快照里的状态与支付流水一一对应。
+        const DEPOSIT_TEXT = { UNPAID: "待缴", PAID: "已缴", REFUNDED: "已退回", FORFEITED: "已没收", WAIVED: "免缴" };
         const $ = (id) => document.getElementById(id);
+
+        // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
+        function confirmDialog(opts) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(opts);
+          const text = (opts.title ? opts.title + "：" : "") + (opts.description || "");
+          return Promise.resolve(window.confirm(text));
+        }
+
         const orderId = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
         let currentUser = null;
         let order = null;
@@ -155,8 +167,14 @@
         async function load() {
           try {
             const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId));
+            // 400（id 格式不对）与 404（订单不存在/已删除）对用户是同一件事：
+            // 链接有问题。技术文案（「订单 id 不合法」）只在接口里保留，不进页面。
+            if (response.status === 400 || response.status === 404) {
+              renderMissingOrder();
+              return;
+            }
             if (!response.ok || !payload.ok) {
-              $("panel").innerHTML = '<p class="muted">' + escapeHtml(payload.error || "订单不存在") + "</p>";
+              setMessage(payload.error || "订单加载失败", "error");
               return;
             }
             order = payload.order;
@@ -166,6 +184,18 @@
           } catch {
             setMessage("网络错误", "error");
           }
+        }
+
+        // 订单不存在/链接失效：给一句人话 + 两个出口，而不是把接口报错直接铺在页面上。
+        function renderMissingOrder() {
+          document.title = "订单不存在 · 发单平台";
+          $("panel").innerHTML = '<div style="padding:8px 2px 4px">'
+            + '<h2 style="margin:0 0 8px;font-size:20px">订单不存在或已失效</h2>'
+            + '<p class="muted" style="margin:0 0 18px">可能已被发单方删除，或者链接复制得不完整。</p>'
+            + '<div class="actions" style="margin:0">'
+            + '<a class="button primary" href="/hall">返回发单广场</a>'
+            + '<a class="button" href="/my-orders">我的发单</a>'
+            + "</div></div>";
         }
 
         // 一次请求拿双方信用，避免每个标签各发一次。
@@ -245,6 +275,15 @@
 
         function actionButton(label, action, extraClass) {
           return '<button class="button ' + (extraClass || "") + '" data-action="' + action + '" type="button">' + label + "</button>";
+        }
+
+        // 保证金徽标：只展示金额与状态，不展示支付单号（那是内部账本）。
+        function depositTag(label, deposit, fallbackCents) {
+          if (!order.depositRequired) return "";
+          const amount = deposit && deposit.amountCents ? deposit.amountCents : fallbackCents;
+          const status = deposit && deposit.status ? deposit.status : "UNPAID";
+          return '<span class="tag">' + label + "保证金 ¥" + (Number(amount || 0) / 100).toFixed(2)
+            + " · " + (DEPOSIT_TEXT[status] || status) + "</span>";
         }
 
         // 取消/违约痕迹：只有当事人看得到明细（原因可能涉及双方沟通细节）。
@@ -372,8 +411,14 @@
           // 服务端也会再挡一次（前端只是省一次失败请求）。
           const realnameOk =
             Boolean(currentUser) && (currentUser.role === "ADMIN" || currentUser.realnameStatus === "APPROVED");
+          if (order.status === "PENDING_DEPOSIT" && mine) {
+            actions.push(actionButton("支付保证金 " + price(order.depositCents || 1000), "pay", "primary"));
+          }
           if (order.status === "OPEN" && !mine) {
-            actions.push(actionButton(realnameOk ? "接单" : "实名后接单", "claim", realnameOk ? "primary" : ""));
+            // 三种身份三种话术：未登录说「登录后接单」，登录了没实名说「实名后接单」。
+            // 以前未登录也写「实名后接单」，点下去却跳登录，像在骗人。
+            const claimLabel = !currentUser ? "登录后接单" : realnameOk ? "接单" : "实名后接单";
+            actions.push(actionButton(claimLabel, "claim", realnameOk ? "primary" : ""));
           }
           if (order.status === "CLAIMED" && provider) {
             actions.push(actionButton("开始服务", "start", "primary"));
@@ -381,15 +426,19 @@
           }
           if (order.status === "IN_PROGRESS" && mine) actions.push(actionButton("确认完成", "complete", "primary"));
           if (order.status === "IN_PROGRESS" && provider) actions.push(actionButton("中途退出", "release", "danger"));
-          if (["OPEN", "CLAIMED", "IN_PROGRESS"].includes(order.status) && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
+          if (["PENDING_DEPOSIT", "OPEN", "CLAIMED", "IN_PROGRESS"].includes(order.status) && mine) actions.push(actionButton("取消订单", "cancel", "danger"));
           if (canEdit) actions.push(actionButton(editing ? "收起编辑" : "编辑订单", "toggle-edit"));
-          if ((order.status === "OPEN" || order.status === "CANCELLED") && mine) actions.push(actionButton("删除订单", "delete", "danger"));
+          if (["PENDING_DEPOSIT", "OPEN", "CANCELLED"].includes(order.status) && mine) actions.push(actionButton("删除订单", "delete", "danger"));
 
           // 私信入口：自己的单找接单人，别人的单找发单方。
           const chatPeer = mine ? order.providerId : order.buyerId;
           if (currentUser && chatPeer && chatPeer !== currentUser.id) {
             actions.push('<a class="button" href="/messages?with=' + encodeURIComponent(chatPeer) + '">'
               + (mine ? "私信接单人" : "私信发单方") + "</a>");
+          }
+
+          if (currentUser && order.status !== "DELETED") {
+            actions.push(actionButton("举报此单", "report"));
           }
 
           $("panel").innerHTML = '<div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap">'
@@ -399,6 +448,8 @@
             + '<div class="meta">'
             + '<span class="tag cat">' + escapeHtml(order.categoryLabel || "其他") + "</span>"
             + '<span class="tag">价格 ' + price(order.priceCents) + "</span>"
+            + depositTag("发布", order.buyerDeposit, order.depositCents)
+            + (order.providerDeposit ? depositTag("接单", order.providerDeposit, order.depositMinCents) : "")
             + '<span class="tag">地点 ' + escapeHtml(order.location) + "</span>"
             + '<span class="tag">时间 ' + escapeHtml(timeText(order.scheduledAt)) + "</span>"
             + "</div>"
@@ -410,6 +461,9 @@
             + "</div>"
             + traceBlock()
             + gallerySection()
+            + (order.status === "PENDING_DEPOSIT" && mine
+              ? '<p class="owner-tip lock">⏳ 还没有缴发布保证金：缴完后订单才会进入大厅被别人看到。保证金在订单完成或取消后原路退回。</p>'
+              : "")
             + (mine
               ? (canEdit
                 ? '<p class="owner-tip">这是你发布的订单：只有你能编辑或删除它，其他人只能查看和接单。</p>'
@@ -417,6 +471,9 @@
               : "")
             + (order.status === "OPEN" && !mine && currentUser && !realnameOk
               ? '<p class="owner-tip lock">接单需要先完成实名认证：<a href="/profile.html#realname">去个人中心提交</a>，审核通过后即可接单。</p>'
+              : "")
+            + (order.status === "OPEN" && !mine && currentUser && realnameOk && order.depositRequired
+              ? '<p class="owner-tip">接单前需缴 ' + price(order.depositMinCents || 1000) + ' 接单保证金：服务完成或订单取消后原路退回，中途跑路会被没收。</p>'
               : "")
             + '<div class="actions">' + actions.join("") + "</div>"
             + (editing && canEdit ? editForm() : "")
@@ -474,7 +531,9 @@
             };
             image.onerror = () => {
               URL.revokeObjectURL(objectUrl);
-              reject(new Error("图片读取失败"));
+              // iPhone 默认拍 HEIC，桌面浏览器解不了，别让用户只看到“读取失败”。
+              const heic = /heic|heif/i.test((file.type || "") + " " + (file.name || ""));
+              reject(new Error(heic ? "HEIC 照片浏览器无法转换，请用 JPG/PNG 或在手机浏览器里上传" : "图片读取失败，请换一张或改用 JPG/PNG"));
             };
             image.src = objectUrl;
           });
@@ -528,7 +587,13 @@
 
         // 服务完成前，接单人可删掉传错的凭证；文件与该条配额在服务端一并回收。
         async function removeProof(url) {
-          if (!window.confirm("删除这张凭证？服务完成前才能删，删除后无法恢复。")) return;
+          const ok = await confirmDialog({
+            title: "删除凭证",
+            description: "删除这张凭证？服务完成前才能删，删除后无法恢复。",
+            confirmText: "确认删除",
+            danger: true,
+          });
+          if (!ok) return;
           setMessage("删除中…");
           try {
             const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/proofs", {
@@ -562,6 +627,7 @@
           const picked = Array.from(files || []).slice(0, slots);
           if (!picked.length) return;
           setMessage("上传图片中…");
+          const before = editImages.length;
           for (const file of picked) {
             try {
               const dataUrl = await compressImage(file);
@@ -580,7 +646,8 @@
               setMessage(error.message || "上传失败", "error");
             }
           }
-          setMessage("图片已上传，点「保存修改」后生效", "ok");
+          // 全部失败时保留上一条错误，不要盖成“已上传”。
+          if (editImages.length > before) setMessage("图片已上传，点「保存修改」后生效", "ok");
           render();
         }
 
@@ -678,35 +745,112 @@
             render();
             return;
           }
+          if (action === "pay") {
+            window.location.href = "/pay?order=" + encodeURIComponent(orderId) + "&role=BUYER";
+            return;
+          }
           if (!currentUser) {
             window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+            return;
+          }
+          // 接单要先缴保证金：直接带到支付页，付完由服务端完成抢单。
+          // 抢单失败（被人抢先）会在支付页把钱退回并说明原因，不会先扣钱再报错。
+          if (action === "claim" && order.depositRequired) {
+            window.location.href = "/pay?order=" + encodeURIComponent(orderId) + "&role=PROVIDER";
+            return;
+          }
+
+          // 页内对话框优先；没加载到 dialog.js 时退回原生 prompt，功能不会因此不可用。
+          async function ask(opts) {
+            if (typeof window.askText === "function") return window.askText(opts);
+            const fallback = window.prompt(opts.description || opts.title, opts.value || "");
+            return fallback === null ? null : fallback.trim();
+          }
+
+          if (action === "report") {
+            const text = await ask({
+              title: "举报这笔订单",
+              description: "写清楚问题在哪（2–200 字），例如：虚假信息、私下加价、联系不上。管理员会核实处理。",
+              placeholder: "例如：接单人要求私下转账后才开始服务",
+              minLength: 2,
+              maxLength: 200,
+              confirmText: "提交举报",
+              danger: true,
+            });
+            if (text === null) return;
+            setMessage("提交举报中…");
+            try {
+              const { response, payload } = await api("/api/orders/" + encodeURIComponent(orderId) + "/report", {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ reason: text }),
+              });
+              if (response.status === 401) {
+                window.location.href = "/login?next=" + encodeURIComponent("/orders/" + orderId);
+                return;
+              }
+              if (!response.ok || !payload.ok) {
+                setMessage(payload.error || "举报失败", "error");
+                return;
+              }
+              setMessage("举报已提交，管理员会尽快处理", "ok");
+            } catch {
+              setMessage("网络错误", "error");
+            }
             return;
           }
 
           let reason = null;
           if (action === "cancel") {
             const inProgress = order.status === "IN_PROGRESS";
-            const input = window.prompt(
-              inProgress
-                ? "订单已开始服务，取消必须填写原因（至少 2 个字）："
-                : "取消原因（可留空）：",
-              inProgress ? "" : "发单方取消"
-            );
-            if (input === null) return;
-            reason = input.trim();
+            reason = await ask({
+              title: "取消订单",
+              description: inProgress
+                ? "订单已开始服务，取消必须填写原因（至少 2 个字），接单人能在订单里看到。"
+                : "原因可以留空；写清楚能让接单人少跑一趟。",
+              placeholder: inProgress ? "例如：需求临时有变，已在私信里沟通过" : "例如：发单方取消",
+              value: inProgress ? "" : "发单方取消",
+              minLength: inProgress ? 2 : 0,
+              maxLength: 200,
+              confirmText: "确认取消",
+              danger: true,
+            });
+            // null = 用户点了返回；空串 = 确认但没写原因。
+            if (reason === null) return;
             if (inProgress && reason.length < 2) { setMessage("请填写至少 2 个字的取消原因", "error"); return; }
           }
           if (action === "release") {
             if (order.status === "IN_PROGRESS") {
-              const input = window.prompt("订单已开始服务，中途退出会记为一次违约。请填写退出原因（至少 2 个字）：", "");
-              if (input === null) return;
-              reason = input.trim();
+              reason = await ask({
+                title: "中途退出的原因",
+                description: "订单已开始服务，中途退出会记为一次违约，并把订单退回大厅。",
+                placeholder: "例如：临时有事，今天无法继续",
+                minLength: 2,
+                maxLength: 200,
+                confirmText: "确认退出",
+                danger: true,
+              });
+              if (reason === null) return;
               if (reason.length < 2) { setMessage("请填写至少 2 个字的退出原因", "error"); return; }
-            } else if (!window.confirm("放弃后订单会回到大厅，其他人可以继续接。确认放弃？")) {
-              return;
+            } else {
+              const ok = await confirmDialog({
+                title: "放弃接单",
+                description: "放弃后订单会回到大厅，其他人可以继续接。确认放弃？",
+                confirmText: "确认放弃",
+                danger: true,
+              });
+              if (!ok) return;
             }
           }
-          if (action === "delete" && !window.confirm("删除后订单不再显示，确认删除？")) return;
+          if (action === "delete") {
+            const ok = await confirmDialog({
+              title: "删除订单",
+              description: "删除后订单不再显示，确认删除？",
+              confirmText: "确认删除",
+              danger: true,
+            });
+            if (!ok) return;
+          }
 
           const url = action === "delete"
             ? "/api/orders/" + encodeURIComponent(orderId)
@@ -734,9 +878,10 @@
               window.location.href = "/my-orders";
               return;
             }
-            order = payload.order;
+            // 只合并 order 不够：评价区依赖 reviewState（canReview / myReview），
+            // 而它只在 load() 里更新。确认完成后必须重新拉一次，否则评价表单要 F5 才出现。
+            await load();
             setMessage("操作成功", "ok");
-            render();
           } catch {
             setMessage("网络错误", "error");
           }

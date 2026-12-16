@@ -34,13 +34,16 @@
       .thumbs img { display:block; width:100%; height:96px; object-fit:cover; }
       .thumbs button { position:absolute; top:4px; right:4px; width:22px; height:22px; border:0; border-radius:999px; background:rgba(8,13,26,.8); color:var(--text); font-size:14px; line-height:1; cursor:pointer; }
       input[type="file"] { padding:8px; background:var(--soft); }
+      .deposit-chips { display:flex; gap:6px; flex-wrap:wrap; margin:-6px 0 2px; }
+      .chip { padding:6px 12px; border:1px solid var(--line); border-radius:999px; background:var(--soft); color:var(--muted); font:inherit; font-size:12px; cursor:pointer; }
+      .chip[aria-pressed="true"] { border-color:rgba(56,189,248,.6); background:rgba(56,189,248,.14); color:#7dd3fc; font-weight:700; }
       @media (max-width:600px) { .row { grid-template-columns:1fr; } }
     </style>
   </head>
   <body>
     <div class="shell">
       <h1>发布订单</h1>
-      <p class="muted">一口价，服务商先到先得。预算不设上限，最少 ¥0.01。</p>
+      <p class="muted">一口价，服务商先到先得。预算不设上限，最少 ¥0.01；发布保证金最低 ¥10，缴完订单才进大厅。</p>
       <p class="gate hidden" id="realname-gate"></p>
 
       <style>
@@ -75,6 +78,16 @@
             <label>期望时间（可选）
               <input id="scheduledAt" name="scheduledAt" type="datetime-local" />
             </label>
+          </div>
+          <label>发布保证金（元）
+            <input id="deposit" name="deposit" type="number" min="10" max="10000" step="0.01" value="10" required />
+            <span class="hint" id="deposit-hint">不得低于 ¥10。这笔钱挂在订单上，订单完成或取消后原路退回；违约会被没收。</span>
+          </label>
+          <div class="deposit-chips" id="deposit-chips">
+            <button type="button" class="chip" data-deposit="10">¥10</button>
+            <button type="button" class="chip" data-deposit="20">¥20</button>
+            <button type="button" class="chip" data-deposit="50">¥50</button>
+            <button type="button" class="chip" data-deposit="100">¥100</button>
           </div>
           <label>现场图片（可选，最多 3 张）
             <input id="images" type="file" accept="image/*" multiple />
@@ -160,7 +173,9 @@
             };
             image.onerror = () => {
               URL.revokeObjectURL(objectUrl);
-              reject(new Error("图片读取失败"));
+              // iPhone 默认拍 HEIC，桌面浏览器解不了，别让用户只看到“读取失败”。
+              const heic = /heic|heif/i.test((file.type || "") + " " + (file.name || ""));
+              reject(new Error(heic ? "HEIC 照片浏览器无法转换，请用 JPG/PNG 或在手机浏览器里上传" : "图片读取失败，请换一张或改用 JPG/PNG"));
             };
             image.src = objectUrl;
           });
@@ -213,6 +228,7 @@
           const location = $("location").value.trim();
           const category = $("category").value;
           const priceCents = toCents($("price").value);
+          const depositCents = toCents($("deposit").value);
           const scheduledRaw = $("scheduledAt").value;
           if (!title || !description || !location || !Number.isInteger(priceCents)) {
             setMessage("请填写完整信息", "error");
@@ -231,11 +247,22 @@
             setMessage("预算最多 ¥1,000,000", "error");
             return;
           }
+          // 保证金下限是硬规则：前端先挡一次，服务端还会再挡（改前端绕不过去）。
+          if (!Number.isInteger(depositCents) || depositCents < 1000) {
+            setMessage("发布保证金不得低于 ¥10", "error");
+            $("deposit").focus();
+            return;
+          }
+          if (depositCents > 100000000) {
+            setMessage("发布保证金最多 ¥100,000", "error");
+            $("deposit").focus();
+            return;
+          }
           if (uploading) {
             setMessage("图片还在上传，请稍等", "error");
             return;
           }
-          const body = { title, description, location, category, priceCents };
+          const body = { title, description, location, category, priceCents, depositCents };
           if (scheduledRaw) body.scheduledAt = new Date(scheduledRaw).toISOString();
           if (uploaded.length) body.images = uploaded;
 
@@ -256,6 +283,12 @@
               setMessage(payload.error || "发布失败", "error");
               return;
             }
+            // 保证金开启时订单先落「待缴保证金」，直接把人带到支付页；
+            // 缴完才进大厅，避免没缴钱的单占着位置。
+            if (payload.order && payload.order.status === "PENDING_DEPOSIT") {
+              window.location.href = "/pay?order=" + encodeURIComponent(payload.order.id) + "&role=BUYER";
+              return;
+            }
             window.location.href = `/orders/${encodeURIComponent(payload.order.id)}`;
           } catch {
             setMessage("网络错误，请稍后再试", "error");
@@ -269,12 +302,13 @@
         async function checkRealname() {
           try {
             const response = await fetch("/api/auth/me", { headers: { accept: "application/json" }, cache: "no-store" });
-            if (response.status === 401) {
+            const payload = await response.json().catch(() => ({}));
+            // 匿名=200+user:null，失效会话=401；两种都回登录页。
+            if (response.status === 401 || !payload.user) {
               window.location.href = "/login?next=" + encodeURIComponent("/orders/new");
               return;
             }
-            const payload = await response.json().catch(() => ({}));
-            const user = payload.user || {};
+            const user = payload.user;
             canPost = user.role === "ADMIN" || user.realnameStatus === "APPROVED";
             const gate = $("realname-gate");
             if (canPost) {
@@ -296,6 +330,22 @@
 
         loadCategories();
         checkRealname();
+
+        // 保证金快捷金额：点一下填进输入框，仍可手改。
+        function syncDepositChips() {
+          const value = toCents($("deposit").value);
+          for (const chip of $("deposit-chips").querySelectorAll("[data-deposit]")) {
+            chip.setAttribute("aria-pressed", String(Number(chip.dataset.deposit) * 100 === value));
+          }
+        }
+        for (const chip of $("deposit-chips").querySelectorAll("[data-deposit]")) {
+          chip.addEventListener("click", () => {
+            $("deposit").value = chip.dataset.deposit;
+            syncDepositChips();
+          });
+        }
+        $("deposit").addEventListener("input", syncDepositChips);
+        syncDepositChips();
       })();
     </script>
   </body>

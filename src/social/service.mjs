@@ -93,13 +93,6 @@ function excerptOf(content, max = 100) {
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : flat;
 }
 
-function isFollowing(followerId, followeeId) {
-  if (!followerId || !followeeId) return false;
-  return readStore().follows.some(
-    (follow) => follow.followerId === followerId && follow.followeeId === followeeId
-  );
-}
-
 export function followState({ followerId, followeeId }) {
   const store = readStore();
   const following = store.follows.some(

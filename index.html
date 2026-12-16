@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>发单广场 · 发布需求 · 就近接单</title>
+    <meta name="description" content="发单广场：发布你的需求，附近的人就近接单。发单与接单免费，平台不代收代付、不抽佣。" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="发单广场" />
+    <meta property="og:title" content="发单广场 · 发布需求 · 就近接单" />
+    <meta property="og:description" content="发布你的需求，附近的人就近接单。发单与接单免费，平台不代收代付、不抽佣。" />
+    <meta name="twitter:card" content="summary" />
     <link rel="stylesheet" href="/assets/nav.css" />
     <script src="/assets/nav.js" defer></script>
     <style>
@@ -108,6 +114,13 @@
       .order-meta { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
       .order-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
       .order-actions .button-primary, .order-actions .button-ghost { padding: 7px 13px; font-size: 12.5px; }
+      .fav-btn {
+        padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft);
+        color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer;
+      }
+      .fav-btn:hover { border-color: var(--accent); color: var(--accent); }
+      .fav-btn.is-on { border-color: rgba(251, 191, 36, .55); color: #fbbf24; }
+      .fav-btn:disabled { opacity: .6; cursor: not-allowed; }
       .state { padding: 22px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); text-align: center; font-size: 13px; }
       .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
       .metric { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
@@ -141,7 +154,7 @@
           <p class="eyebrow">发单平台</p>
           <h1>发单广场</h1>
           <p class="lede">
-            把要做的事写清楚、标好价格，附近的同学直接接单。一口价、先到先得，发布免费，接单实名。
+            把要做的事写清楚、标好价格，附近的同学直接接单。一口价、先到先得，发单接单均需实名，发布需缴可退保证金。
           </p>
         </div>
         <div class="hero-actions">
@@ -239,6 +252,7 @@
         "use strict";
 
         const STATUS_TEXT = {
+          PENDING_DEPOSIT: "待缴保证金",
           OPEN: "待接单",
           CLAIMED: "已接单",
           IN_PROGRESS: "进行中",
@@ -314,6 +328,57 @@
           return { response, payload };
         }
 
+        // 已收藏的订单 id。登录后一次取回，卡片按它渲染星标。
+        const favIds = new Set();
+
+        async function loadFavorites() {
+          if (!currentUser) return;
+          try {
+            const { response, payload } = await api("/api/favorites/ids?kind=ORDER");
+            if (response.ok && payload.ok) {
+              favIds.clear();
+              for (const id of payload.ids) favIds.add(id);
+            }
+          } catch {
+            /* 收藏状态取不到不影响列表浏览 */
+          }
+        }
+
+        function paintFav(button, saved) {
+          button.textContent = saved ? "★ 已收藏" : "☆ 收藏";
+          button.setAttribute("aria-pressed", saved ? "true" : "false");
+          button.classList.toggle("is-on", saved);
+        }
+
+        async function toggleFavorite(orderId, button) {
+          if (!currentUser) {
+            window.location.href = "/login?next=" + encodeURIComponent("/hall");
+            return;
+          }
+          const saved = favIds.has(orderId);
+          button.disabled = true;
+          try {
+            const { response, payload } = saved
+              ? await api("/api/favorites/ORDER/" + encodeURIComponent(orderId), { method: "DELETE" })
+              : await api("/api/favorites", {
+                  method: "POST",
+                  headers: { "content-type": "application/json", accept: "application/json" },
+                  body: JSON.stringify({ kind: "ORDER", targetId: orderId }),
+                });
+            if (!response.ok || !payload.ok) {
+              setMessage($("list-message"), payload.error || "收藏失败", "error");
+              return;
+            }
+            if (saved) favIds.delete(orderId);
+            else favIds.add(orderId);
+            paintFav(button, !saved);
+          } catch {
+            setMessage($("list-message"), "网络错误", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
         async function loadMe() {
           try {
             const { response, payload } = await api("/api/auth/me");
@@ -366,6 +431,11 @@
             });
             if (response.status === 401) {
               window.location.href = "/login?next=" + encodeURIComponent("/hall");
+              return;
+            }
+            // 402 = 还没缴接单保证金：直接带去支付页，不在大厅里丢一句报错。
+            if (response.status === 402) {
+              window.location.href = "/pay?order=" + encodeURIComponent(orderId) + "&role=PROVIDER";
               return;
             }
             if (!response.ok || !payload.ok) {
@@ -470,11 +540,19 @@
               + '</div>'
               + '<div class="order-actions">' + action
               + '<a class="button-ghost" href="/orders/' + encodeURIComponent(order.id) + '">查看详情</a>'
+              + (currentUser
+                ? '<button class="fav-btn' + (favIds.has(order.id) ? " is-on" : "") + '" type="button" aria-pressed="'
+                  + (favIds.has(order.id) ? "true" : "false") + '" data-fav="' + escapeHtml(order.id) + '">'
+                  + (favIds.has(order.id) ? "★ 已收藏" : "☆ 收藏") + '</button>'
+                : "")
               + '</div></article>';
           }).join("");
 
           for (const button of orderList.querySelectorAll("[data-claim]")) {
             button.addEventListener("click", () => claim(button.dataset.claim));
+          }
+          for (const button of orderList.querySelectorAll("[data-fav]")) {
+            button.addEventListener("click", () => toggleFavorite(button.dataset.fav, button));
           }
 
           if (state.hasMore) {
@@ -584,7 +662,9 @@
         });
 
         readUrl();
-        loadMe().then(() => Promise.all([load(true), loadMine()]));
+        loadMe()
+          .then(() => loadFavorites())
+          .then(() => Promise.all([load(true), loadMine()]));
       })();
     </script>
   <script src="/assets/notify.js" defer></script>

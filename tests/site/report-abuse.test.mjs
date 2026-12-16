@@ -134,3 +134,62 @@ describe('举报频控与驳回冷却', () => {
     expect(found.note).toBe('已删除并警告作者');
   });
 });
+
+describe('订单举报', () => {
+  it('登录用户可举报订单，后台能看到订单类型与标题快照', async () => {
+    const buyer = await registerUser(server.base, { name: '订单举报发单方' });
+    const reporter = await registerUser(server.base, { name: '订单举报路人' });
+    const admin = await registerUser(server.base, { name: '后台复核丙' });
+    await promoteToAdmin(admin.payload.user.id);
+
+    const created = await postJson(
+      server.base,
+      '/api/orders',
+      {
+        title: '订单举报测试单',
+        description: '一段足够长的描述，用来验证订单举报能否进入后台队列。',
+        location: '上海杨浦',
+        priceCents: 600,
+      },
+      buyer.cookie
+    );
+    const orderId = (await created.json()).order.id;
+
+    const anonymous = await postJson(server.base, `/api/orders/${orderId}/report`, { reason: '匿名举报' }, '');
+    expect(anonymous.status).toBe(401);
+
+    const report = await postJson(
+      server.base,
+      `/api/orders/${orderId}/report`,
+      { reason: '接单人要求私下转账' },
+      reporter.cookie
+    );
+    expect(report.status).toBe(201);
+    const payload = await report.json();
+    expect(payload.report.kind).toBe('ORDER');
+    expect(payload.report.context.title).toBe('订单举报测试单');
+
+    const duplicate = await postJson(
+      server.base,
+      `/api/orders/${orderId}/report`,
+      { reason: '再说一次' },
+      reporter.cookie
+    );
+    expect(duplicate.status).toBe(409);
+
+    const missing = await postJson(
+      server.base,
+      '/api/orders/ord_nosuch12345/report',
+      { reason: '不存在的单' },
+      reporter.cookie
+    );
+    expect(missing.status).toBe(404);
+
+    const list = await fetch(`${server.base}/api/admin/reports?status=OPEN`, {
+      headers: { accept: 'application/json', cookie: admin.cookie },
+    }).then((r) => r.json());
+    const found = list.reports.find((item) => item.id === payload.report.id);
+    expect(found.kind).toBe('ORDER');
+    expect(found.targetName).toBe('订单举报测试单');
+  });
+});

@@ -11,7 +11,7 @@
 //   - 索引损坏时按空账本处理并告警（配额暂时失效，但不影响上传可用性）；
 //   - 历史文件（索引出现之前上传的）没有归属，不计入任何人配额。
 //
-// 限额可用 UPLOAD_USER_QUOTA_BYTES（默认 20MB）与 UPLOAD_USER_MAX_FILES（默认 100）调整。
+// 限额可用 UPLOAD_USER_QUOTA_BYTES（默认 50MB）与 UPLOAD_USER_MAX_FILES（默认 200）调整。
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -21,8 +21,8 @@ import { HttpError } from '../auth/http.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/uploads.json';
 
-export const MAX_FILES_PER_USER = positiveInt(process.env.UPLOAD_USER_MAX_FILES, 100);
-export const MAX_BYTES_PER_USER = positiveInt(process.env.UPLOAD_USER_QUOTA_BYTES, 20 * 1024 * 1024);
+export const MAX_FILES_PER_USER = positiveInt(process.env.UPLOAD_USER_MAX_FILES, 200);
+export const MAX_BYTES_PER_USER = positiveInt(process.env.UPLOAD_USER_QUOTA_BYTES, 50 * 1024 * 1024);
 
 let warnedCorrupt = false;
 

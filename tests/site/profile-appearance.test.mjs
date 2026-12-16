@@ -14,7 +14,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cookieOf, getJson, postJson, registerUser, request, startServer } from './helpers.mjs';
+import { getJson, postJson, registerUser, request, startServer } from './helpers.mjs';
 
 let server;
 

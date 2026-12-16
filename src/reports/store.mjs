@@ -1,11 +1,11 @@
 // src/reports/store.mjs —— 举报数据文件（data/reports.json）。
 //
-// 统一存放论坛帖子举报与用户（私信骚扰）举报，便于管理端一处处置。
+// 统一存放帖子举报、用户（私信骚扰）举报与订单纠纷举报，便于管理端一处处置。
 // 与其它 store 同一套边界：单文件、tmp + rename 原子替换、Promise 队列串行、0o600。
 // 只读读取走解析缓存，写路径不走缓存（见 src/storage/read-cache.mjs）。
 //
 // 结构：
-//   reports: [{ id, kind:'THREAD'|'USER', targetId, reporterId, reason,
+//   reports: [{ id, kind:'THREAD'|'USER'|'ORDER', targetId, reporterId, reason,
 //               context:{ title?, name? }, status:'OPEN'|'RESOLVED'|'DISMISSED',
 //               createdAt, handledAt, handledBy, note }]
 
@@ -45,7 +45,7 @@ function text(value, fallback = '') {
 function normalizeReport(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (typeof raw.id !== 'string' || typeof raw.targetId !== 'string') return null;
-  if (raw.kind !== 'THREAD' && raw.kind !== 'USER') return null;
+  if (!['THREAD', 'USER', 'ORDER'].includes(raw.kind)) return null;
   if (typeof raw.reporterId !== 'string') return null;
   const status = Object.values(REPORT_STATUS).includes(raw.status) ? raw.status : REPORT_STATUS.OPEN;
   return {

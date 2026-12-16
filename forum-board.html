@@ -57,7 +57,7 @@
         <input id="search" type="search" placeholder="在本板块内搜索标题或正文" maxlength="60" aria-label="搜索本板块帖子" />
       </div>
 
-      <section class="panel">
+      <section class="panel" id="list-panel">
         <ul class="list" id="threads"></ul>
         <p class="empty hidden" id="threads-empty">这个板块还没有帖子。</p>
         <div class="pager">
@@ -67,6 +67,12 @@
             <button id="next" type="button">下一页</button>
           </span>
         </div>
+      </section>
+
+      <section class="panel hidden" id="missing" style="padding:34px 20px;text-align:center">
+        <h2 style="margin:0 0 8px;font-size:20px">这个板块不存在</h2>
+        <p class="lede" style="margin:0 0 18px">可能是链接写错了，或者这个板块已经下线。</p>
+        <p style="margin:0"><a class="button" href="/forum">返回论坛</a></p>
       </section>
 
       <p class="message" id="message" role="status" aria-live="polite"></p>
@@ -103,7 +109,12 @@
           const payload = await response.json().catch(() => ({}));
           if (!response.ok || !payload.ok) throw new Error(payload.error || "板块加载失败");
           const board = (payload.boards || []).find((item) => item.slug === slug);
-          if (!board) throw new Error("板块不存在");
+          if (!board) {
+            // 不是「加载失败」，是地址指向了一个没有的板块 —— 上层要换成空状态卡片。
+            const error = new Error("板块不存在");
+            error.boardMissing = true;
+            throw error;
+          }
 
           $("board-name").textContent = board.name;
           $("board-desc").textContent = board.description || "";
@@ -177,8 +188,22 @@
           }, 250);
         });
 
-        loadBoard().catch((error) => setMessage(error.message, "error"));
-        reload();
+        // 板块不存在时整页换成空状态：标题、搜索框、列表、分页都不该留在页面上。
+        function showMissing() {
+          document.title = "板块不存在 · 论坛";
+          document.querySelector(".head").classList.add("hidden");
+          document.querySelector(".search").classList.add("hidden");
+          $("list-panel").classList.add("hidden");
+          $("missing").classList.remove("hidden");
+        }
+
+        // 板块信息决定后续能不能加载帖子，所以顺序执行；板块不存在就不再发列表请求。
+        loadBoard()
+          .then(() => reload())
+          .catch((error) => {
+            if (error && error.boardMissing) showMissing();
+            else setMessage(error.message, "error");
+          });
       })();
     </script>
   </body>

@@ -28,10 +28,6 @@ async function createOrderOk(cookie, overrides) {
   return payload.order;
 }
 
-function meIdOf(payload) {
-  return JSON.parse(payload).user.id;
-}
-
 beforeAll(async () => {
   server = await startServer({
     // 单日/30 分钟建单上限放开，方便一次造 5 单

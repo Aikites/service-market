@@ -2,7 +2,7 @@
 //
 // 覆盖：
 //   1. 未登录 401；合法 PNG 上传 201 且能按 URL 取回（content-type 正确）；
-//   2. 伪造图片（文本冒充 PNG）400；超过 2MB 413；
+//   2. 伪造图片（文本冒充 PNG）400；超过 8MB 413；CSP 允许 blob: 预览；
 //   3. 帖子附图：4 张 400、伪造地址 400、真实地址 201 且详情返回 images；
 //   4. 静态读取禁止路径穿越。
 
@@ -33,6 +33,12 @@ describe('图片上传', () => {
     server = await startServer();
     const user = await registerUser(server.base, { name: '上传用户' });
 
+    // 前端压缩依赖 URL.createObjectURL 的 blob: 预览；CSP 漏掉 blob: 会让
+    // 所有上传在“读取本地图片”这一步就失败，且浏览器只在控制台报错。
+    const page = await fetch(server.base + '/');
+    const csp = page.headers.get('content-security-policy') || '';
+    expect(csp, csp).toContain("img-src 'self' data: blob:");
+
     const anonymous = await postJson(server.base, '/api/uploads/image', { data: PNG_BASE64 });
     expect(anonymous.status).toBe(401);
 
@@ -55,7 +61,7 @@ describe('图片上传', () => {
     );
     expect(fake.status).toBe(400);
 
-    const huge = Buffer.alloc(2 * 1024 * 1024 + 8, 0xff);
+    const huge = Buffer.alloc(8 * 1024 * 1024 + 8, 0xff);
     huge[0] = 0xff;
     huge[1] = 0xd8;
     huge[2] = 0xff;
@@ -66,6 +72,8 @@ describe('图片上传', () => {
       user.cookie
     );
     expect(oversize.status).toBe(413);
+    // 文案必须说清楚上限是多少，否则用户只看到「请求体过大」不知道怎么改。
+    expect((await oversize.json()).error).toContain('8MB');
 
     const goodThread = await postJson(
       server.base,

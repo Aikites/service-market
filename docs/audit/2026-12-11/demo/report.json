@@ -1,0 +1,525 @@
+{
+  "generatedAt": "2026-12-10T18:49:53.061Z",
+  "base": "http://127.0.0.1:3000",
+  "accounts": {
+    "admin": "demo-admin@example.com",
+    "buyer": "demo-buyer-tccz@example.com",
+    "provider": "demo-provider-tccz@example.com",
+    "orderId": "ord_jMAJK9w6YQRC",
+    "threadId": "thr_-2MdBzos3hlK"
+  },
+  "summary": {
+    "total": 72,
+    "pass": 72,
+    "fail": 0,
+    "warn": 0,
+    "events": {
+      "http400": 1,
+      "console": 5,
+      "http401": 1,
+      "http404": 3,
+      "requestfailed": 3
+    }
+  },
+  "results": [
+    {
+      "area": "匿名",
+      "step": "首页（论坛） /",
+      "status": "PASS",
+      "note": "200 · 论坛"
+    },
+    {
+      "area": "匿名",
+      "step": "发单广场 /hall",
+      "status": "PASS",
+      "note": "200 · 发单广场"
+    },
+    {
+      "area": "匿名",
+      "step": "论坛 /forum",
+      "status": "PASS",
+      "note": "200 · 论坛"
+    },
+    {
+      "area": "匿名",
+      "step": "板块 /forum/board/tech",
+      "status": "PASS",
+      "note": "200 · 技术交流"
+    },
+    {
+      "area": "匿名",
+      "step": "帖子详情（匿名）",
+      "status": "PASS",
+      "note": "200 · 演习帖：第一次用发单平台，怎么确认对方靠不靠谱？"
+    },
+    {
+      "area": "匿名",
+      "step": "用户协议",
+      "status": "PASS",
+      "note": "200 · 发单广场用户协议"
+    },
+    {
+      "area": "匿名",
+      "step": "隐私政策",
+      "status": "PASS",
+      "note": "200 · 发单广场隐私政策"
+    },
+    {
+      "area": "匿名",
+      "step": "登录页",
+      "status": "PASS",
+      "note": "200 · 登录"
+    },
+    {
+      "area": "匿名",
+      "step": "注册页",
+      "status": "PASS",
+      "note": "200 · 注册"
+    },
+    {
+      "area": "匿名",
+      "step": "忘记密码",
+      "status": "PASS",
+      "note": "200 · 忘记密码"
+    },
+    {
+      "area": "匿名",
+      "step": "重置密码（无 token）",
+      "status": "PASS",
+      "note": "200 · 设置新密码"
+    },
+    {
+      "area": "匿名",
+      "step": "邮箱验证（无效 token）",
+      "status": "PASS",
+      "note": "200 · 验证邮箱"
+    },
+    {
+      "area": "匿名",
+      "step": "订单详情（匿名）",
+      "status": "PASS",
+      "note": "200 · 订单详情"
+    },
+    {
+      "area": "匿名",
+      "step": "支付页（匿名）",
+      "status": "PASS",
+      "note": "200 · 登录"
+    },
+    {
+      "area": "匿名",
+      "step": "后台（匿名跳登录）",
+      "status": "PASS",
+      "note": "200 · 登录"
+    },
+    {
+      "area": "匿名",
+      "step": "不存在页面（应 404）",
+      "status": "PASS",
+      "note": "404 · 404 · 页面不存在"
+    },
+    {
+      "area": "匿名",
+      "step": "无效订单号",
+      "status": "PASS",
+      "note": "200 · 订单详情"
+    },
+    {
+      "area": "A-注册",
+      "step": "填写注册表单并提交",
+      "status": "PASS",
+      "note": "注册后直接登录，落在 /"
+    },
+    {
+      "area": "B-注册",
+      "step": "第二个账号注册",
+      "status": "PASS",
+      "note": "注册并登录成功"
+    },
+    {
+      "area": "A-实名",
+      "step": "实名表单自动展开并提交",
+      "status": "PASS",
+      "note": "提交后状态变「审核中」"
+    },
+    {
+      "area": "B-实名",
+      "step": "第二个账号提交实名",
+      "status": "PASS",
+      "note": "提交成功"
+    },
+    {
+      "area": "A-门禁",
+      "step": "未通过实名时发单页给出提示",
+      "status": "PASS",
+      "note": "实名认证正在审核中，通过后即可发单。"
+    },
+    {
+      "area": "M-登录",
+      "step": "管理员登录后台",
+      "status": "PASS",
+      "note": "后台可访问，会话信息：2026/12/18 02:48:13"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「总览」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 0"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「用户」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 20"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「订单」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 21"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「实名」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 2"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「举报」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 2"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「帖子」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 15"
+    },
+    {
+      "area": "M-后台",
+      "step": "切换到「风控」并加载数据",
+      "status": "PASS",
+      "note": "可见，表格行 7"
+    },
+    {
+      "area": "M-审核",
+      "step": "通过两个演示账号的实名",
+      "status": "PASS",
+      "note": "两条实名均审核通过"
+    },
+    {
+      "area": "A-状态",
+      "step": "审核通过后个人页显示已实名",
+      "status": "PASS",
+      "note": "状态「已实名」"
+    },
+    {
+      "area": "A-门禁",
+      "step": "实名后发单页门禁消失",
+      "status": "PASS",
+      "note": "门禁隐藏，可正常发单"
+    },
+    {
+      "area": "A-发单",
+      "step": "填写并发布订单（保证金 12 元）",
+      "status": "PASS",
+      "note": "订单 ord_jMAJK9w6YQRC 已创建，进入支付页"
+    },
+    {
+      "area": "A-支付",
+      "step": "支付页展示金额与「支付完成」",
+      "status": "PASS",
+      "note": "缴纳保证金 · ¥12.00 · 3 种支付方式"
+    },
+    {
+      "area": "A-支付",
+      "step": "低于 10 元被前端拦截",
+      "status": "PASS",
+      "note": "保证金不得低于 ¥10"
+    },
+    {
+      "area": "A-支付",
+      "step": "点「支付完成」→ 成功卡片 → 订单变待接单",
+      "status": "PASS",
+      "note": "支付成功 → 待接单 · 跑腿代办 | 价格 ¥18.00 | 发布保证金 ¥12.00 · 已缴 | 地点 三号宿舍楼 | "
+    },
+    {
+      "area": "A-编辑",
+      "step": "编辑订单标题并保存",
+      "status": "PASS",
+      "note": "演示订单tccz：帮忙取打印材料（已改）"
+    },
+    {
+      "area": "A-我的订单",
+      "step": "列表可按「待接单」筛选并看到本单",
+      "status": "PASS",
+      "note": "列表 1 项，包含演示订单"
+    },
+    {
+      "area": "B-接单",
+      "step": "接单按钮跳转接单保证金支付页",
+      "status": "PASS",
+      "note": "按钮「接单」，已进入支付页"
+    },
+    {
+      "area": "B-支付",
+      "step": "缴纳接单保证金并抢单成功",
+      "status": "PASS",
+      "note": "已接单"
+    },
+    {
+      "area": "B-服务",
+      "step": "点「开始服务」进入进行中",
+      "status": "PASS",
+      "note": "进行中"
+    },
+    {
+      "area": "B-私信",
+      "step": "从订单页进入私信并发送消息",
+      "status": "PASS",
+      "note": "消息已发送并显示"
+    },
+    {
+      "area": "A-私信",
+      "step": "发单方收到私信并可回复",
+      "status": "PASS",
+      "note": "会话 1 个，已回复"
+    },
+    {
+      "area": "A-完成",
+      "step": "确认完成订单",
+      "status": "PASS",
+      "note": "已完成"
+    },
+    {
+      "area": "A-评价",
+      "step": "提交五星评价",
+      "status": "PASS",
+      "note": "评价已提交"
+    },
+    {
+      "area": "B-评价",
+      "step": "接单方也能评价",
+      "status": "PASS",
+      "note": "双向评价完成"
+    },
+    {
+      "area": "A-收藏",
+      "step": "大厅收藏订单 + 帖子收藏",
+      "status": "PASS",
+      "note": "卡片 10 张、收藏按钮 10 个；帖子收藏变为「★ 已收藏」"
+    },
+    {
+      "area": "A-收藏",
+      "step": "收藏页列出两条并可取消",
+      "status": "PASS",
+      "note": "2 → 1 条"
+    },
+    {
+      "area": "A-举报",
+      "step": "举报订单（弹窗填写理由）",
+      "status": "PASS",
+      "note": "举报已提交，管理员会尽快处理"
+    },
+    {
+      "area": "M-举报",
+      "step": "后台举报列表出现该条",
+      "status": "PASS",
+      "note": "举报列表已包含订单举报"
+    },
+    {
+      "area": "A-发帖",
+      "step": "发布新帖",
+      "status": "PASS",
+      "note": "帖子 thr_-2MdBzos3hlK 已发布"
+    },
+    {
+      "area": "A-回复",
+      "step": "在帖子下回复",
+      "status": "PASS",
+      "note": "回复数 1"
+    },
+    {
+      "area": "B-点赞",
+      "step": "接单方点赞该帖",
+      "status": "PASS",
+      "note": "0 → 1"
+    },
+    {
+      "area": "A-编辑帖",
+      "step": "编辑帖子标题",
+      "status": "PASS",
+      "note": "演示帖tccz：体验记录（已编辑）"
+    },
+    {
+      "area": "A-搜索",
+      "step": "论坛搜索带参数直达",
+      "status": "PASS",
+      "note": "关键词「体验」有结果"
+    },
+    {
+      "area": "A-删帖",
+      "step": "删除自己发的帖子",
+      "status": "PASS",
+      "note": "已删除"
+    },
+    {
+      "area": "A-改密",
+      "step": "修改密码并用新密码登录",
+      "status": "PASS",
+      "note": "密码已修改，其它设备已退出登录；新密码可登录"
+    },
+    {
+      "area": "A-注销",
+      "step": "申请注销后立即撤销",
+      "status": "PASS",
+      "note": "申请 → 撤销 正常"
+    },
+    {
+      "area": "A-通知",
+      "step": "通知中心可打开",
+      "status": "PASS",
+      "note": "通知入口可点击"
+    },
+    {
+      "area": "A-他人主页",
+      "step": "访问 /u/usr_kaJnPKEF34FT",
+      "status": "PASS",
+      "note": "200 · 演示买家tccz"
+    },
+    {
+      "area": "A-他人主页",
+      "step": "打开接单方主页",
+      "status": "PASS",
+      "note": "可打开：演示买家tccz"
+    },
+    {
+      "area": "A-异常",
+      "step": "访问不存在用户主页",
+      "status": "PASS",
+      "note": "没有找到这个用户 账号可能已经注销，或者链接里的地址写错了。 返回论坛 去发单广场"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-首页",
+      "status": "PASS",
+      "note": "200 · 论坛"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-论坛",
+      "status": "PASS",
+      "note": "200 · 论坛"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-订单详情",
+      "status": "PASS",
+      "note": "200 · 订单详情"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-支付页",
+      "status": "PASS",
+      "note": "200 · 无法缴纳保证金"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-个人中心",
+      "status": "PASS",
+      "note": "200 · 演示买家tccz"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-私信",
+      "status": "PASS",
+      "note": "200 · 私信"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-我的订单",
+      "status": "PASS",
+      "note": "200 · 我的发单"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-收藏",
+      "status": "PASS",
+      "note": "200 · 我的收藏"
+    },
+    {
+      "area": "移动端",
+      "step": "移动端-发单",
+      "status": "PASS",
+      "note": "200 · 发布订单"
+    }
+  ],
+  "events": [
+    {
+      "tag": "A",
+      "type": "http400",
+      "text": "http://127.0.0.1:3000/api/auth/verify-email <- fetch"
+    },
+    {
+      "tag": "A",
+      "type": "console",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+    },
+    {
+      "tag": "A",
+      "type": "http401",
+      "text": "http://127.0.0.1:3000/api/payments/summary?orderId=ord_eB6_85Dap9bu&role=BUYER <- fetch"
+    },
+    {
+      "tag": "A",
+      "type": "console",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    },
+    {
+      "tag": "A",
+      "type": "http404",
+      "text": "http://127.0.0.1:3000/no-such-page-xyz <- document"
+    },
+    {
+      "tag": "A",
+      "type": "console",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+      "tag": "A",
+      "type": "http404",
+      "text": "http://127.0.0.1:3000/api/orders/ord_not_exist_xxx <- fetch"
+    },
+    {
+      "tag": "A",
+      "type": "console",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+      "tag": "M",
+      "type": "requestfailed",
+      "text": "http://127.0.0.1:3000/api/auth/me net::ERR_ABORTED"
+    },
+    {
+      "tag": "A",
+      "type": "requestfailed",
+      "text": "http://127.0.0.1:3000/api/auth/logout net::ERR_ABORTED"
+    },
+    {
+      "tag": "A",
+      "type": "requestfailed",
+      "text": "http://127.0.0.1:3000/api/notifications?limit=10 net::ERR_ABORTED"
+    },
+    {
+      "tag": "A",
+      "type": "http404",
+      "text": "http://127.0.0.1:3000/api/users/usr_not_exist_xxx/profile <- fetch"
+    },
+    {
+      "tag": "A",
+      "type": "console",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    }
+  ]
+}

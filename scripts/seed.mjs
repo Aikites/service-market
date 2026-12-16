@@ -24,13 +24,13 @@ import { readStore as readForum } from '../src/forum/store.mjs';
 import { getThread as getMessageThread, sendMessage } from '../src/messages/service.mjs';
 import {
   cancelOrder,
-  claimOrder,
   completeOrder,
   createOrder,
   startOrder,
 } from '../src/orders/service.mjs';
 import { readStore as readOrders } from '../src/orders/store.mjs';
 import { submitReview } from '../src/reviews/service.mjs';
+import { ensureBuyerDeposit, claimWithDeposit } from './lib/deposits.mjs';
 import { makeIdNumber } from './lib/uniq-id.mjs';
 
 const argv = process.argv.slice(2);
@@ -61,6 +61,7 @@ if (dataDir) {
     ['NOTIFICATIONS_DATA_FILE', 'notifications.json'],
     ['SOCIAL_DATA_FILE', 'social.json'],
     ['PROFILES_DATA_FILE', 'profiles.json'],
+    ['PAYMENTS_DATA_FILE', 'payments.json'],
   ]) {
     process.env[key] = join(dir, file);
   }
@@ -194,20 +195,22 @@ async function run() {
   const byKey = {};
   for (const plan of orders) {
     const result = await ensureOrder({ buyerId, title: plan.title, body: plan.body });
-    byKey[plan.key] = result.order;
+    // 发完单先缴发布保证金，订单才会进大厅；种子数据也走这条真实链路。
+    const ready = await ensureBuyerDeposit({ orderId: result.order.id, userId: buyerId });
+    byKey[plan.key] = ready || result.order;
     if (result.created) stats.orders += 1;
     else stats.skipped += 1;
   }
 
-  // 服务中：接单 → 开始
+  // 服务中：缴接单保证金 → 接单 → 开始
   if (byKey.claimed.status === 'OPEN') {
-    await claimOrder({ orderId: byKey.claimed.id, userId: runnerId });
+    await claimWithDeposit({ orderId: byKey.claimed.id, userId: runnerId });
     await startOrder({ orderId: byKey.claimed.id, userId: runnerId });
   }
 
-  // 已完成：接单 → 开始 → 完成 → 双向评价
+  // 已完成：缴接单保证金 → 接单 → 开始 → 完成 → 双向评价
   if (byKey.done.status === 'OPEN') {
-    await claimOrder({ orderId: byKey.done.id, userId: runnerId });
+    await claimWithDeposit({ orderId: byKey.done.id, userId: runnerId });
     await startOrder({ orderId: byKey.done.id, userId: runnerId });
     await completeOrder({ orderId: byKey.done.id, userId: buyerId });
   }
@@ -300,6 +303,7 @@ if (!confirmed) {
   console.log(`  REVIEWS   ${process.env.REVIEWS_DATA_FILE || 'data/reviews.json'}`);
   console.log(`  RISK      ${process.env.RISK_DATA_FILE || 'data/risk.json'}`);
   console.log(`  SOCIAL    ${process.env.SOCIAL_DATA_FILE || 'data/social.json'}`);
+  console.log(`  PAYMENTS  ${process.env.PAYMENTS_DATA_FILE || 'data/payments.json'}`);
   console.log('未做任何修改。确认执行请加 --yes。');
   process.exit(0);
 }

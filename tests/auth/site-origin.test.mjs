@@ -46,6 +46,7 @@ describe('邮件链接来源', () => {
       },
       body: JSON.stringify({
         name: '站点来源测试',
+        acceptTerms: true,
         email: 'origin-check@example.com',
         password: 'correct-horse-9',
       }),

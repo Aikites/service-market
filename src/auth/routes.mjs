@@ -24,7 +24,7 @@ import {
   sessionCookie,
   sessionTokenFromRequest,
 } from './session.mjs';
-import { realnameView, submitRealname } from './realname.mjs';
+import { realnameView, submitRealname, withdrawRealname } from './realname.mjs';
 import { createRateLimiter } from '../messages/ratelimit.mjs';
 import { currentLegalVersions } from '../legal.mjs';
 import { mutateStore, readStore } from './store.mjs';
@@ -54,6 +54,12 @@ const loginIpFailures = new Map();
 // B2-7：重发验证邮件 3 次/10 分钟；忘记密码按 IP 5 次/10 分钟（不区分邮箱是否存在）。
 const verifyResendAttempts = new Map();
 const forgotAttempts = new Map();
+// 改密 / 注销确认都要验一次当前密码，同样需要限流：否则拿到一个登录会话就能慢慢试。
+const changePasswordFailures = new Map();
+const CHANGE_PW_WINDOW_MS = 10 * 60 * 1000;
+const CHANGE_PW_MAX = 5;
+// 注销冷静期：提交后 30 天内可撤销，到期由管理员在后台执行清理。
+const DELETION_COOLING_DAYS = 30;
 const VERIFY_RESEND_WINDOW_MS = 10 * 60 * 1000;
 const VERIFY_RESEND_MAX = 3;
 const FORGOT_WINDOW_MS = 10 * 60 * 1000;
@@ -198,12 +204,11 @@ async function handleRegister(req, res) {
   const passwordProblem = checkPasswordPolicy(password, email);
   if (passwordProblem) return sendError(res, 400, passwordProblem);
 
-  // 协议同意：注册页会带 acceptTerms: true；显式拒绝直接拦下，避免「不同意也注册成功」。
-  // 老客户端/脚本不带这个字段时按历史行为放行，但不会写同意记录，便于日后区分。
-  if (body.acceptTerms === false) {
+  // 协议同意：必须显式为 true 才放行。以前只拦 `false`，省略字段也能注册成功、
+  // 落库 termsVersion=null —— 等于给「没同意协议」留了个口子，合规上说不清。
+  if (body.acceptTerms !== true) {
     return sendError(res, 400, '请先阅读并同意《用户协议》和《隐私政策》');
   }
-  const acceptedTerms = body.acceptTerms === true;
   const legal = currentLegalVersions();
 
   // 首次注册时兜底引导管理员（幂等；未配置环境变量时直接返回 null）。
@@ -239,11 +244,11 @@ async function handleRegister(req, res) {
         lastIp: ip || null,
         lastSeenAt: now,
         // 协议同意留痕：版本号 + 时间 + 当时的 IP，用来证明「他同意的是哪一版」。
-        // 未带 acceptTerms 的历史路径为 null，不影响老账号与测试脚本。
-        termsVersion: acceptedTerms ? legal.termsVersion : null,
-        privacyVersion: acceptedTerms ? legal.privacyVersion : null,
-        termsAcceptedAt: acceptedTerms ? now : null,
-        termsAcceptedIp: acceptedTerms ? (ip || null) : null,
+        // 走到这里一定 acceptTerms === true，所以每个新账号都有完整记录。
+        termsVersion: legal.termsVersion,
+        privacyVersion: legal.privacyVersion,
+        termsAcceptedAt: now,
+        termsAcceptedIp: ip || null,
       };
       data.users.push(user);
       return user;
@@ -312,6 +317,10 @@ async function handleLogin(req, res) {
   if (user.status === 'BANNED') {
     return sendError(res, 403, '账号已被封禁，如有疑问请联系管理员');
   }
+  // 已注销清理的账号：密码也已作废，这里再兜一层，统一按凭据错误处理，不暴露账号状态。
+  if (user.status !== 'ACTIVE') {
+    return sendError(res, 401, '邮箱或密码错误');
+  }
 
   loginFailures.delete(key);
   // 记录最近登录 IP（§2.3 诈骗团伙识别用），失败不阻断登录。
@@ -337,7 +346,126 @@ async function handleLogout(req, res) {
   return sendJson(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) });
 }
 
-async function handleMe(req, res) {
+// 登录状态下改密：旧密码 + 新密码。改完把其它设备全部下线，当前设备换新会话。
+async function handleChangePassword(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+
+  const limit = checkLimit(changePasswordFailures, user.id, CHANGE_PW_WINDOW_MS, CHANGE_PW_MAX);
+  if (limit.limited) {
+    return sendError(res, 429, '密码尝试次数过多，请 10 分钟后再试', {
+      'retry-after': String(limit.retryAfter),
+    });
+  }
+
+  const body = await readJsonBody(req);
+  const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const next = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+  if (!(await verifyPassword(current, user.passwordHash))) {
+    noteAttempt(changePasswordFailures, user.id, CHANGE_PW_WINDOW_MS);
+    return sendError(res, 400, '当前密码不正确');
+  }
+  if (current === next) return sendError(res, 400, '新密码不能与当前密码相同');
+  const problem = checkPasswordPolicy(next, user.email);
+  if (problem) return sendError(res, 400, problem);
+
+  const passwordHash = await hashPassword(next);
+  await mutateStore((data) => {
+    const target = data.users.find((item) => item.id === user.id);
+    if (!target) throw new HttpError(404, '账号不存在');
+    target.passwordHash = passwordHash;
+    target.updatedAt = new Date().toISOString();
+  });
+  changePasswordFailures.delete(user.id);
+
+  // 先吊销全部会话，再给当前设备发一张新会话：别的设备立刻掉线，自己不用重新登录。
+  await revokeUserSessions(user.id);
+  const { token } = await createSession(user.id);
+  try {
+    await notify({
+      userId: user.id,
+      type: NOTIFY_TYPE.PASSWORD_CHANGED,
+      title: '登录密码已修改',
+      body: '密码刚刚被修改，其它设备的登录已全部失效。如非本人操作，请立即用邮箱重置密码。',
+      link: '/profile',
+    });
+  } catch (error) {
+    console.error('[auth] 改密通知写入失败:', error && error.message ? error.message : error);
+  }
+
+  return sendJson(res, 200, { ok: true, changedAt: new Date().toISOString() }, { 'set-cookie': sessionCookie(token, req) });
+}
+
+// 注销申请：密码确认 → 记 30 天冷静期 → 通知管理员。冷静期内可随时撤销。
+async function handleDeletionRequest(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+
+  const body = await readJsonBody(req);
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!(await verifyPassword(password, user.passwordHash))) {
+    noteAttempt(changePasswordFailures, `del:${user.id}`, CHANGE_PW_WINDOW_MS);
+    return sendError(res, 400, '密码不正确');
+  }
+  if (user.deletionScheduledAt) {
+    return sendError(res, 409, '已经提交过注销申请，可以在个人中心撤销');
+  }
+
+  const now = new Date();
+  const due = new Date(now.getTime() + DELETION_COOLING_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : '';
+
+  const updated = await mutateStore((data) => {
+    const target = data.users.find((item) => item.id === user.id);
+    if (!target) throw new HttpError(404, '账号不存在');
+    target.deletionRequestedAt = now.toISOString();
+    target.deletionScheduledAt = due;
+    target.deletionReason = reason;
+    return target;
+  });
+
+  // 通知管理员：到期后按后台流程清理（不自动删，留人工兜底）。
+  try {
+    for (const admin of readStore().users.filter((item) => item.role === 'ADMIN' && item.status === 'ACTIVE')) {
+      await notify({
+        userId: admin.id,
+        type: NOTIFY_TYPE.ACCOUNT_DELETION,
+        title: '收到注销申请',
+        body: `${updated.name || updated.email}（${updated.email}）申请注销，冷静期至 ${due.slice(0, 10)}` +
+          (reason ? `。原因：${reason}` : ''),
+        link: '/admin.html',
+      });
+    }
+  } catch (error) {
+    console.error('[auth] 注销申请通知失败:', error && error.message ? error.message : error);
+  }
+
+  return sendJson(res, 200, { ok: true, user: publicUser(updated) });
+}
+
+async function handleDeletionCancel(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  if (!user.deletionScheduledAt) return sendError(res, 400, '当前没有待处理的注销申请');
+
+  const updated = await mutateStore((data) => {
+    const target = data.users.find((item) => item.id === user.id);
+    if (!target) throw new HttpError(404, '账号不存在');
+    target.deletionRequestedAt = null;
+    target.deletionScheduledAt = null;
+    target.deletionReason = '';
+    return target;
+  });
+  return sendJson(res, 200, { ok: true, user: publicUser(updated) });
+}
+
+async function handleMe(req, res) {  // 匿名（压根没带会话 Cookie）返 200 + user:null：每个页面都要问一次「我登录了吗」，
+  // 用 401 会把控制台刷满必然的红色错误，真实问题反而看不见。
+  // 带了 Cookie 但过期/被吊销/被封禁，仍然返 401 —— 那是「会话失效」，值得让前端知道。
+  if (!sessionTokenFromRequest(req)) {
+    return sendJson(res, 200, { ok: true, user: null, session: null });
+  }
   const found = await getSession(req);
   if (!found) return sendError(res, 401, '未登录');
   return sendJson(res, 200, {
@@ -512,16 +640,26 @@ async function handleRealnameSubmit(req, res) {
   return sendJson(res, 200, { ok: true, realname });
 }
 
+async function handleRealnameWithdraw(req, res) {
+  assertSameOrigin(req);
+  const { user } = await requireUser(req);
+  const realname = await withdrawRealname({ userId: user.id });
+  return sendJson(res, 200, { ok: true, realname });
+}
+
 const ROUTES = {
   '/api/auth/register': { POST: handleRegister },
   '/api/auth/login': { POST: handleLogin },
   '/api/auth/logout': { POST: handleLogout },
   '/api/auth/me': { GET: handleMe },
+  '/api/auth/change-password': { POST: handleChangePassword },
+  '/api/auth/deletion-request': { POST: handleDeletionRequest },
+  '/api/auth/deletion-cancel': { POST: handleDeletionCancel },
   '/api/auth/verify-email': { POST: handleVerifyEmail },
   '/api/auth/resend-verification': { POST: handleResendVerification },
   '/api/auth/forgot-password': { POST: handleForgotPassword },
   '/api/auth/reset-password': { POST: handleResetPassword },
-  '/api/auth/realname': { GET: handleRealnameGet, POST: handleRealnameSubmit },
+  '/api/auth/realname': { GET: handleRealnameGet, POST: handleRealnameSubmit, DELETE: handleRealnameWithdraw },
 };
 
 // 返回 true 表示该请求已被认证路由接管，false 表示交给 server.js 继续匹配。

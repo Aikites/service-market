@@ -21,6 +21,7 @@
       .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
       .actions button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
       .actions button.liked { border-color: var(--good); color: var(--good); }
+      .actions button.faved { border-color: rgba(251, 191, 36, .55); color: #fbbf24; }
       .actions button.danger { border-color: rgba(251, 113, 133, 0.6); color: var(--bad); }
       h2 { margin: 0 0 12px; font-size: 15px; }
       .reply { padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -70,6 +71,7 @@
         </form>
         <div class="actions">
           <button id="like" type="button">赞 <span id="like-count">0</span></button>
+          <button id="fav" class="hidden" type="button" aria-pressed="false">☆ 收藏</button>
           <span class="share-slot" data-share-type="THREAD"></span>
           <a id="board-link" href="/forum">返回板块</a>
           <a class="hidden" id="dm-author" href="/messages">私信作者</a>
@@ -105,6 +107,14 @@
       // 帖子详情：正文 + 回复 + 点赞 + 作者删除。用户内容一律 textContent，避免 XSS。
       (function () {
         const $ = (id) => document.getElementById(id);
+
+        // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
+        function confirmDialog(opts) {
+          if (typeof window.askConfirm === "function") return window.askConfirm(opts);
+          const text = (opts.title ? opts.title + "：" : "") + (opts.description || "");
+          return Promise.resolve(window.confirm(text));
+        }
+
         const threadId = decodeURIComponent((window.location.pathname.split("/").filter(Boolean).pop() || ""));
         let page = 1;
         let totalPages = 1;
@@ -370,6 +380,63 @@
           loadThread().catch(handleLoadError);
         }
 
+        // 收藏：登录后取一次 id 列表判断本帖是否已收藏；未登录不显示按钮。
+        let faved = false;
+
+        function paintFav() {
+          const button = $("fav");
+          button.textContent = faved ? "★ 已收藏" : "☆ 收藏";
+          button.classList.toggle("faved", faved);
+          button.setAttribute("aria-pressed", faved ? "true" : "false");
+        }
+
+        async function loadFav() {
+          const button = $("fav");
+          if (!me) {
+            button.classList.add("hidden");
+            return;
+          }
+          button.classList.remove("hidden");
+          try {
+            const response = await fetch("/api/favorites/ids?kind=THREAD", { headers: { accept: "application/json" } });
+            const payload = await response.json().catch(() => ({}));
+            if (response.ok && payload.ok) {
+              faved = (payload.ids || []).includes(threadId);
+              paintFav();
+            }
+          } catch {
+            /* 收藏状态取不到不影响阅读 */
+          }
+        }
+
+        async function toggleFav() {
+          if (!me) return gotoLogin();
+          const button = $("fav");
+          button.disabled = true;
+          try {
+            const response = faved
+              ? await fetch("/api/favorites/THREAD/" + encodeURIComponent(threadId), { method: "DELETE", headers: { accept: "application/json" } })
+              : await fetch("/api/favorites", {
+                  method: "POST",
+                  headers: { "content-type": "application/json", accept: "application/json" },
+                  body: JSON.stringify({ kind: "THREAD", targetId: threadId }),
+                });
+            if (response.status === 401) return gotoLogin();
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || !payload.ok) {
+              setMessage(payload.error || "收藏失败", "error");
+              return;
+            }
+            faved = !faved;
+            paintFav();
+            setMessage(faved ? "已收藏，可在「我的收藏」查看" : "已取消收藏", "ok");
+          } catch {
+            setMessage("网络错误，请稍后再试", "error");
+          } finally {
+            button.disabled = false;
+          }
+        }
+
         async function refreshAuth() {
           try {
             const response = await fetch("/api/auth/me", { headers: { accept: "application/json" } });
@@ -405,7 +472,14 @@
         }
 
         async function removeThread() {
-          if (!window.confirm("删除后帖子会从论坛隐藏（软删除），确定？")) return;
+          const ok = await confirmDialog({
+            title: "删除帖子",
+            description: "删除后帖子会从论坛隐藏（软删除），确定？",
+            confirmText: "确认删除",
+            cancelText: "取消",
+            danger: true,
+          });
+          if (!ok) return;
           try {
             const response = await fetch("/api/forum/threads/" + encodeURIComponent(threadId), {
               method: "DELETE",
@@ -461,9 +535,18 @@
         }
 
         async function reportThread() {
-          const input = window.prompt("请填写举报理由（2–200 字），例如：广告刷屏 / 人身攻击", "");
+          const input = typeof window.askText === "function"
+            ? await window.askText({
+                title: "举报这个帖子",
+                description: "写清楚问题在哪（2–200 字），管理员会据此处理。",
+                placeholder: "例如：广告刷屏 / 人身攻击",
+                minLength: 2,
+                maxLength: 200,
+                confirmText: "提交举报",
+              })
+            : window.prompt("请填写举报理由（2–200 字），例如：广告刷屏 / 人身攻击", "");
           if (input === null) return;
-          const reason = input.trim();
+          const reason = String(input).trim();
           if (reason.length < 2) { setMessage("举报理由至少 2 个字", "error"); return; }
 
           try {
@@ -485,6 +568,7 @@
         }
 
         $("like").addEventListener("click", toggleLike);
+        $("fav").addEventListener("click", toggleFav);
         $("report").addEventListener("click", reportThread);
         $("delete").addEventListener("click", removeThread);
         $("reply-form").addEventListener("submit", submitReply);
@@ -503,12 +587,15 @@
         $("edit-cancel").addEventListener("click", endThreadEdit);
         $("thread-edit-form").addEventListener("submit", saveThreadEdit);
 
-        refreshAuth().then(function () {
-          return loadThread();
-        }).catch(handleLoadError);
+        refreshAuth()
+          .then(function () {
+            return Promise.all([loadThread(), loadFav()]);
+          })
+          .catch(handleLoadError);
       })();
     </script>
   <script src="/assets/share.js" defer></script>
+  <script src="/assets/dialog.js" defer></script>
   <script src="/assets/notify.js" defer></script>
   </body>
 </html>

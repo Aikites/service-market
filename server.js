@@ -22,6 +22,8 @@ import { collectUploadsGarbage, DEFAULT_INTERVAL_MS as UPLOADS_GC_INTERVAL_MS } 
 import { handleNotifyRoute } from './src/notify/routes.mjs';
 import { handleShareRoute } from './src/share/routes.mjs';
 import { handleProfileRoute } from './src/profile/routes.mjs';
+import { handleFavoriteRoute } from './src/favorites/routes.mjs';
+import { handlePaymentRoute } from './src/payments/routes.mjs';
 import { checkDataHealth } from './src/health.mjs';
 import { trustedProxies } from './src/net/client-ip.mjs';
 import { isDataError } from './src/storage/data-error.mjs';
@@ -221,9 +223,16 @@ const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'SAMEORIGIN',
   'referrer-policy': 'same-origin',
+  // 注意：这里刻意没有 COOP。Cross-Origin-Opener-Policy 只在「可信来源」
+  // （HTTPS 或 localhost）下才生效，纯 HTTP 站点会被浏览器直接忽略，并在控制台
+  // 每个页面刷一条警告 —— 比不加更糟。等域名与 HTTPS 上线后再按需补上。
+  // Permissions-Policy 没有这个限制，本页也确实用不到这些能力，先关掉。
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
   'content-security-policy': [
     "default-src 'self'",
-    "img-src 'self' data:",
+    // blob: 是前端压缩图片用的（URL.createObjectURL），漏掉它会让所有上传在
+    // “读取本地图片”这一步就被 CSP 拦下，表现为点了上传没有任何反应。
+    "img-src 'self' data: blob:",
     "style-src 'self' 'unsafe-inline'",
     "script-src 'self' 'unsafe-inline'",
     "connect-src 'self'",
@@ -303,16 +312,39 @@ function sendFile(res, relativePath, method) {
   }
 
   const cached = loadCachedFile(file);
+  // 秒级截断：HTTP 日期只到秒，用毫秒比对会让「同一秒内改过的文件」永远 304。
+  const lastModified = new Date(Math.floor(cached.mtimeMs / 1000) * 1000);
   const headers = {
     'content-type': CONTENT_TYPES[extname(file)] || 'application/octet-stream',
-    // 用 mtime 做弱校验：改版后浏览器立刻拿到新文件，没改就复用缓存。
+    // 弱校验：改版后浏览器立刻拿到新文件，没改就走 304 复用。
     'cache-control': 'no-cache',
-    'last-modified': new Date(cached.mtimeMs).toUTCString(),
+    'last-modified': lastModified.toUTCString(),
     ...SECURITY_HEADERS,
   };
 
+  // 协商缓存：带 If-Modified-Since 且文件没动过，回 304 空体，省掉整份传输。
+  const ifModifiedSince = res.req && res.req.headers && res.req.headers['if-modified-since'];
+  if (ifModifiedSince) {
+    const since = Date.parse(ifModifiedSince);
+    if (Number.isFinite(since) && lastModified.getTime() <= since) {
+      res.writeHead(304, {
+        'cache-control': 'no-cache',
+        'last-modified': headers['last-modified'],
+        ...SECURITY_HEADERS,
+      });
+      return res.end();
+    }
+  }
+
   if (method === 'HEAD') {
-    res.writeHead(200, headers);
+    // HEAD 要跟 GET 报同一个长度：浏览器/代理靠它估进度、决定是否缓存。
+    // 之前不写 content-length，Node 就用 chunked，进度条和部分代理缓存都会失真。
+    const useGzip = Boolean(cached.gzip && wantsGzip(res));
+    res.writeHead(200, {
+      ...headers,
+      ...(useGzip ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}),
+      'content-length': useGzip ? cached.gzip.length : cached.raw.length,
+    });
     return res.end();
   }
 
@@ -326,8 +358,24 @@ function sendFile(res, relativePath, method) {
     return res.end(cached.gzip);
   }
 
-  res.writeHead(200, headers);
+  res.writeHead(200, {
+    ...headers,
+    'content-length': cached.raw.length,
+  });
   res.end(cached.raw);
+}
+
+// 站点对外基址：优先 SITE_ORIGIN（部署时固定），否则按请求头推断，口径与邮件链接一致。
+// robots.txt / sitemap.xml 需要绝对 URL，而 Host 头是客户端可控的，拼进去之前必须过滤字符。
+function siteOriginOf(req) {
+  const configured = String(process.env.SITE_ORIGIN || '').trim();
+  if (configured) return configured.replace(/\/+$/, '').replace(/[^A-Za-z0-9.:/\-[\]]/g, '');
+  const forwarded = String((req.headers && req.headers['x-forwarded-proto']) || '')
+    .split(',')[0]
+    .trim();
+  const proto = forwarded === 'https' ? 'https' : 'http';
+  const host = String((req.headers && req.headers.host) || '127.0.0.1:3000').replace(/[^A-Za-z0-9.:\-[\]]/g, '');
+  return `${proto}://${host}`;
 }
 
 // 认证相关的 HTML 响应（302 / 403），与 JSON 接口分开，避免把 HTML 当 JSON 返回。
@@ -376,6 +424,8 @@ const FORBIDDEN_PAGE = `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>403 · 需要管理员权限</title>
     <style>
       body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #080d1a; color: #e8eefb; font: 15px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
@@ -417,6 +467,18 @@ async function handle(req, res) {
   // 必须先于它们匹配，否则会被订单/论坛路由当成未知子路径。
   if (pathname === '/api/share/counts' || /^\/api\/(orders|forum\/threads)\/[A-Za-z0-9_-]+\/share$/.test(pathname)) {
     const handled = await handleShareRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
+  // 收藏：全部需要登录，含 POST/DELETE，先于只读闸门。
+  if (pathname === '/api/favorites' || pathname.startsWith('/api/favorites/')) {
+    const handled = await handleFavoriteRoute(req, res, pathname, searchParams);
+    if (handled) return;
+  }
+
+  // 保证金支付：全部需要登录，含 POST，先于只读闸门。
+  if (pathname === '/api/payments' || pathname.startsWith('/api/payments/')) {
+    const handled = await handlePaymentRoute(req, res, pathname, searchParams);
     if (handled) return;
   }
 
@@ -611,6 +673,15 @@ async function handle(req, res) {
       return sendFile(res, 'my-orders.html', method);
     }
 
+    // 我的收藏：只有登录用户能进，未登录先跳登录页。
+    if (pathname === '/favorites' || pathname === '/favorites.html') {
+      const session = await getSession(req);
+      if (!session) {
+        return sendHtml(res, 302, '跳转到登录页', { location: '/login?next=/favorites' });
+      }
+      return sendFile(res, 'favorites.html', method);
+    }
+
     // 私信：只有登录用户能进，未登录先跳登录页。
     if (pathname === '/messages' || pathname === '/messages.html') {
       const session = await getSession(req);
@@ -622,6 +693,12 @@ async function handle(req, res) {
 
     if (/^\/orders\/[^/]+$/.test(pathname) && pathname !== '/orders/new') {
       return sendFile(res, 'order.html', method);
+    }
+
+    // 保证金支付页：登录与否交给页面自己判断（401 时带完整的 next 回登录页，
+    // 服务端跳转会丢掉 ?order=&role=）。
+    if (pathname === '/pay' || pathname === '/pay.html') {
+      return sendFile(res, 'pay.html', method);
     }
 
     if (pathname === '/admin.html') {
@@ -640,6 +717,7 @@ async function handle(req, res) {
     if (pathname.startsWith('/assets/')) {
       const ASSETS = {
         'notify.js': 'assets/notify.js',
+        'dialog.js': 'assets/dialog.js',
         'share.js': 'assets/share.js',
         'nav.js': 'assets/nav.js',
         'nav.css': 'assets/nav.css',
@@ -667,8 +745,49 @@ async function handle(req, res) {
     }
 
     if (pathname === '/robots.txt') {
-      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' });
-      return res.end(method === 'HEAD' ? undefined : 'User-agent: *\nDisallow:\n');
+      // 站内页不做索引：私信/后台/发单管理都要登录才有意义，抓了只会浪费爬虫预算。
+      const body = [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin.html',
+        'Disallow: /messages',
+        'Disallow: /my-orders',
+        'Disallow: /api/',
+        '',
+        `Sitemap: ${siteOriginOf(req)}/sitemap.xml`,
+        '',
+      ].join('\n');
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+        ...SECURITY_HEADERS,
+      });
+      return res.end(method === 'HEAD' ? undefined : body);
+    }
+
+    if (pathname === '/sitemap.xml') {
+      // 只列静态可达页面：帖子/订单/用户页是前端按路径渲染的，没有 SSR 就没有可索引的独立内容。
+      const origin = siteOriginOf(req);
+      const pages = [
+        ['/', '1.0'],
+        ['/hall', '0.9'],
+        ['/forum', '0.9'],
+        ['/terms', '0.3'],
+        ['/privacy', '0.3'],
+      ];
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...pages.map(([path, priority]) => `  <url><loc>${origin}${path}</loc><priority>${priority}</priority></url>`),
+        '</urlset>',
+        '',
+      ].join('\n');
+      res.writeHead(200, {
+        'content-type': 'application/xml; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+        ...SECURITY_HEADERS,
+      });
+      return res.end(method === 'HEAD' ? undefined : xml);
     }
 
     // 接口路径保持 JSON 错误；页面路径给可读的 404 HTML。

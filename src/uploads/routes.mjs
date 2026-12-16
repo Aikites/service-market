@@ -4,12 +4,14 @@
 //   POST /api/uploads/image   { data(base64) } → { url, bytes, mime }
 //   GET  /uploads/<name>      按扩展名返回内容（严格命名校验，禁止穿越）
 //
-// 上传体比普通 JSON 大，单独把上限提到 3MB（解码后仍限制 2MB）。
+// 上传体比普通 JSON 大，单独把上限提到「解码上限的 base64 膨胀量 + 8KB」。
+// 请求体超限时统一翻译成「图片太大」，否则用户只会看到「请求体过大」，
+// 完全不知道自己该去压缩图片。
 
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireUser } from '../auth/middleware.mjs';
 import { isDataError } from '../storage/data-error.mjs';
-import { MAX_PAYLOAD_CHARS, readImage, saveImage } from './service.mjs';
+import { MAX_IMAGE_MB, MAX_PAYLOAD_CHARS, readImage, saveImage } from './service.mjs';
 
 const BODY_LIMIT = MAX_PAYLOAD_CHARS + 8 * 1024;
 
@@ -36,10 +38,15 @@ export async function handleUploadRoute(req, res, pathname) {
     if (error instanceof HttpError) {
       const headers = {};
       if (error.retryAfter) headers['retry-after'] = String(error.retryAfter);
+      // 只翻译“请求体过大”，配额/单图超限自己的文案更准确，不能盖掉。
+      const message =
+        error.status === 413 && error.message === '请求体过大'
+          ? `图片不能超过 ${MAX_IMAGE_MB}MB，请压缩后再传`
+          : error.message;
       sendJson(
         res,
         error.status,
-        { ok: false, error: error.message, ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) },
+        { ok: false, error: message, ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) },
         headers
       );
     } else if (isDataError(error)) {

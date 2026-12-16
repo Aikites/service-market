@@ -69,6 +69,13 @@ async function start() {
     RISK_DATA_FILE: join(dir, 'risk.json'),
     NOTIFICATIONS_DATA_FILE: join(dir, 'notifications.json'),
     SOCIAL_DATA_FILE: join(dir, 'social.json'),
+    SHARES_DATA_FILE: join(dir, 'shares.json'),
+    PROFILES_DATA_FILE: join(dir, 'profiles.json'),
+    FAVORITES_DATA_FILE: join(dir, 'favorites.json'),
+    PAYMENTS_DATA_FILE: join(dir, 'payments.json'),
+    // 巡检主流程仍是「发单→接单→完成」，保证金单独用 --deposit 打开更清晰；
+    // 这里默认关掉，保证 26 项老检查语义不变。
+    DEPOSIT_REQUIRED: '0',
     UPLOAD_DIR: join(dir, 'uploads'),
     UPLOAD_INDEX_FILE: join(dir, 'uploads.json'),
     MAIL_OUTBOX_DIR: join(dir, 'outbox'),
@@ -150,7 +157,7 @@ async function register(api, name) {
   const response = await fetch(`${api.base}/api/auth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ name, email, password: PASSWORD }),
+    body: JSON.stringify({ name, email, password: PASSWORD, acceptTerms: true }),
   });
   const payload = await response.json().catch(() => ({}));
   if (response.status !== 201) throw new Error(`注册失败 ${response.status}: ${JSON.stringify(payload)}`);
@@ -223,7 +230,7 @@ async function main() {
         '/messages', '/profile', '/login', '/register', '/forgot-password', '/feed',
         '/terms', '/privacy',
         '/assets/share.js', '/assets/notify.js', '/assets/nav.js', '/assets/nav.css',
-        '/assets/legal.css',
+        '/assets/legal.css', '/assets/dialog.js',
       ];
       const bad = [];
       for (const page of pages) {
@@ -251,6 +258,13 @@ async function main() {
       expect(reg.includes('href="/terms"') && reg.includes('href="/privacy"'), '注册页没链到两份文本');
       expect(reg.includes('acceptTerms'), '注册页没有提交同意标记');
       return '两份文本 + 勾选齐全';
+    });
+
+    await check('页内弹窗组件提供输入框与确认框', async () => {
+      const source = await (await api.getRaw('/assets/dialog.js')).text();
+      expect(source.includes('window.askText'), '缺 askText');
+      expect(source.includes('window.askConfirm'), '缺 askConfirm');
+      return 'askText + askConfirm';
     });
 
     await check('静态资源与源码不泄露', async () => {
@@ -398,12 +412,12 @@ async function main() {
     await check('伪造 / 越界上传参数被拒', async () => {
       const fake = await api.post('/api/uploads/image', { data: Buffer.from('not an image').toString('base64') }, state.buyer.cookie);
       expect(fake.status === 400, `文本冒充图片 ${fake.status}`);
-      const huge = Buffer.alloc(2 * 1024 * 1024 + 8, 0xff);
+      const huge = Buffer.alloc(8 * 1024 * 1024 + 8, 0xff);
       huge[0] = 0xff;
       huge[1] = 0xd8;
       huge[2] = 0xff;
       const oversize = await api.post('/api/uploads/image', { data: huge.toString('base64') }, state.buyer.cookie);
-      expect(oversize.status === 413, `2MB+ 图片 ${oversize.status}`);
+      expect(oversize.status === 413, `8MB+ 图片 ${oversize.status}`);
       const traversal = await api.getRaw('/uploads/..%2Fauth.json');
       expect([400, 404].includes(traversal.status), `穿越路径 ${traversal.status}`);
       return '3 项拒绝';
@@ -417,6 +431,16 @@ async function main() {
       const detail = await api.get(`/api/orders/${state.orderId}`);
       expect(detail.payload.order.images[0] === state.image, '匿名详情看不到图');
       return state.orderId;
+    });
+
+    await check('收藏订单：加、查、删', async () => {
+      const added = await api.post('/api/favorites', { kind: 'ORDER', targetId: state.orderId }, state.buyer.cookie);
+      expect(added.status === 201, `收藏 ${added.status}`);
+      const list = await api.get('/api/favorites', state.buyer.cookie);
+      expect(list.payload.items.some((item) => item.targetId === state.orderId), '收藏列表没命中');
+      const removed = await api.del(`/api/favorites/ORDER/${state.orderId}`, state.buyer.cookie);
+      expect(removed.status === 200, `取消收藏 ${removed.status}`);
+      return '加/查/删 3 步';
     });
 
     await check('转发：计数、去重与 404', async () => {
@@ -586,7 +610,7 @@ async function main() {
     await check('敏感词与昵称规则仍然生效', async () => {
       const badName = await api.post(
         '/api/auth/register',
-        { name: '平台管理员', email: `check${++emailSeq}@example.com`, password: PASSWORD },
+        { name: '平台管理员', email: `check${++emailSeq}@example.com`, password: PASSWORD, acceptTerms: true },
         ''
       );
       expect(badName.status === 400, `保留昵称 ${badName.status}`);
