@@ -1,10 +1,12 @@
 # 发单广场 · 论坛 · 打车式抢单
 
-一个基于 Node.js 的校园/社区服务平台原型：论坛交流、一口价发单、服务商先到先得接单、订单状态流转、评价信用、私信和管理员后台。
+一个基于 Node.js 的校园/社区服务平台：论坛交流、一口价发单、服务商先到先得接单、订单状态流转、保证金支付（站内演示流程）、评价信用、私信、收藏与粉丝动态、图片上传和管理员后台。
+
+> 本文是现行版本的快速上手说明。**最权威的功能与接口口径见 [`docs/功能开发说明书.md`](./功能开发说明书.md)**，运维见 [`docs/runbook.md`](./docs/runbook.md)，历次检查与修复记录见 `docs/audit/`。
 
 ## 运行
 
-需要 Node.js 22–24。
+需要 Node.js 22–24（`package.json` 的 `engines` 为 `>=22 <25`）。
 
 ```bash
 npm install
@@ -24,78 +26,85 @@ $env:HOST="127.0.0.1"; $env:PORT="3000"; node server.js
 ```bash
 npm run seed -- --yes          # 2 个账号 + 5 笔订单 + 帖子/私信/评价
 npm run seed -- --yes --data-dir ./demo-data   # 写到指定目录，不动 data/
+node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 账号 / 7 订单 / 全状态 + 凭证
 ```
 
-演示账号：`demo@example.com` / `Demo#2026a`（买家）、`runner@example.com` / `Demo#2026b`（服务商）。
+最小演示账号：`demo@example.com` / `Demo#2026a`（买家）、`runner@example.com` / `Demo#2026b`（服务商）。
 
 ## 页面
 
 | 路径 | 说明 |
 |---|---|
-| `/` | 论坛首页 |
-| `/forum` | 论坛板块/帖子/回复/点赞 |
-| `/hall` | 发单广场（主订单大厅） |
-| `/orders` | 旧入口，302 到 `/hall` |
-| `/orders/new` | 发布订单 |
-| `/orders/:id` | 订单详情、接单/开始/完成/取消、评价、转发 |
-| `/my-orders` | 我的发单/我接的单 |
-| `/messages` | 私信 |
-| `/u/:id` | 公开个人主页（封面、签名、帖子/评价/粉丝/关注） |
-| `/profile` | 登录后跳到自己的 `/u/<id>`，含装扮入口 |
-| `/admin.html` | 管理员后台，仅 ADMIN（含实名审核） |
+| `/` | 论坛首页（与 `/forum` 相同） |
+| `/hall` | 发单广场（主订单大厅：分类、关键词、排序、状态筛选） |
+| `/orders/new` | 发布订单（需实名，缴纳发布保证金后进大厅） |
+| `/orders/:id` | 订单详情、接单/开始/完成/取消、凭证、评价、转发 |
+| `/pay?order=<id>&role=BUYER\|PROVIDER` | 保证金支付页（选金额与支付方式，站内演示流程） |
+| `/my-orders` | 我的发单 / 我接的单 |
+| `/favorites` | 我的收藏（帖子 / 订单） |
+| `/forum` | 论坛板块、帖子列表、搜索（`?q=`） |
+| `/forum/board/:slug` | 板块页 |
+| `/forum/thread/:id` | 帖子详情、回复、点赞、收藏、转发 |
+| `/forum/new` | 发帖 |
+| `/feed` | 关注动态流 |
+| `/messages` | 私信、会话、未读数、用户搜索 |
+| `/u/:id` | 公开个人主页（封面、签名、帖子/评价/粉丝/关注、收藏） |
+| `/profile` | 登录后跳到自己的 `/u/<id>`，含装扮与账号安全入口 |
+| `/admin.html` | 管理员后台，仅 ADMIN（总览、用户、实名审核、帖子、订单、举报、注销清理） |
 | `/login`、`/register` | 登录注册（注册需勾选同意协议） |
-| `/terms`、`/privacy` | 用户协议、隐私政策 |
-
-v26 起：发单与接单要求实名通过（`/api/auth/realname` 提交、管理员审核），单子与帖子都支持转发计数（`docs/share.md`）。
-v27 起：每个账号有平台式公开主页，可自选主题、上传背景图与头像、调模糊/遮罩/对齐、写签名（`docs/profile.md`）。
-v28 起：全站统一左侧导航，功能入口一份维护（`assets/nav.js`，说明见 `docs/nav.md`），桌面可折成图标条，手机为抽屉。
-v29 起：用户协议与隐私政策上线（`/terms`、`/privacy`），注册须勾选同意，服务端记录同意的版本、时间与 IP（`docs/legal.md`）。
-
-旧竞标评审接口仍保留：`/api/bids`、`/api/bid-result`、`/api/budget`，页面不再作为主入口；因含预算策略与评标结果，现已仅管理员可读（匿名 401、普通用户 403）。
+| `/verify-email`、`/forgot-password`、`/reset-password` | 邮箱验证与找回密码 |
+| `/terms`、`/privacy` | 用户协议、隐私政策（当前 v1.1） |
 
 ## 环境变量
 
+完整清单见 [`.env.example`](./.env.example)。主要变量：
+
 | 变量 | 说明 |
 |---|---|
-| `HOST` | 监听地址，默认 `127.0.0.1` |
-| `PORT` | 端口，默认 `3000` |
-| `AUTH_DATA_FILE` | 认证数据文件，默认 `data/auth.json` |
-| `FORUM_DATA_FILE` | 论坛数据文件，默认 `data/forum.json` |
-| `ORDERS_DATA_FILE` | 订单数据文件，默认 `data/orders.json` |
-| `MESSAGES_DATA_FILE` | 私信数据文件，默认 `data/messages.json` |
-| `REVIEWS_DATA_FILE` | 评价数据文件，默认 `data/reviews.json` |
-| `ADMIN_EMAIL` | 首次启动/注册时引导的管理员邮箱 |
-| `ADMIN_PASSWORD` | 管理员密码，8–72 位；不要提交真实值 |
+| `HOST` / `PORT` | 监听地址与端口，默认 `127.0.0.1:3000` |
+| `SITE_ORIGIN` | 邮件里的链接前缀；线上必须显式设置，否则 Host 头可伪造重置链接 |
+| `TRUST_PROXY` | 只有前面挂了反向代理才开（`1` 或精确 IP 列表），直连拓扑保持留空 |
+| `COOKIE_SECURE` | 默认跟随请求协议；仅反代终结 TLS 且不转发 `X-Forwarded-Proto` 时设 `1` |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 首次启动引导管理员；不要提交真实值 |
 | `REALNAME_REQUIRED` | 是否强制实名后才能发单/接单，默认 `1`；测试与临时环境可设 `0` |
 | `REALNAME_SALT` | 身份证号指纹的 HMAC 盐；换盐会让已存指纹全部失效 |
-| `SHARES_DATA_FILE` | 转发记录，默认 `data/shares.json` |
-| `PROFILES_DATA_FILE` | 主页装扮（主题/背景/头像/签名），默认 `data/profiles.json` |
+| `DEPOSIT_REQUIRED` | 是否启用保证金，默认 `1`；`0` 时发单直接进大厅（仅老测试使用） |
+| `DEPOSIT_MIN_CENTS` | 保证金下限，默认 `1000`（¥10） |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 验证邮件与找回密码的唯一通道；不配则只落 `data/outbox`，用户收不到信 |
+| `AUTH_DATA_FILE`、`FORUM_DATA_FILE`、`ORDERS_DATA_FILE`、`MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`、`REPORTS_DATA_FILE`、`RISK_DATA_FILE`、`NOTIFICATIONS_DATA_FILE`、`SOCIAL_DATA_FILE`、`PROFILES_DATA_FILE`、`SHARES_DATA_FILE`、`PAYMENTS_DATA_FILE`、`FAVORITES_DATA_FILE` | 13 份业务数据文件的路径覆盖，默认 `data/<name>.json` |
+| `UPLOAD_DIR` / `UPLOAD_INDEX_FILE` | 图片目录（默认 `data/uploads`）与上传配额账本（默认 `data/uploads.json`） |
+| `UPLOAD_MAX_BYTES` / `UPLOAD_USER_QUOTA_BYTES` / `UPLOAD_USER_MAX_FILES` | 单张上限、每用户字节/张数配额 |
+| `ORDER_OPEN_TTL_HOURS` / `ORDER_CLAIM_TTL_HOURS` / `ORDER_DEPOSIT_TTL_HOURS` / `ORDER_SWEEP_INTERVAL_MS` | 订单超时与惰性扫单 |
+| `RISK_*` | 风控阈值（在途上限、发单/接单/取消次数、处罚时长、申诉次数等），语义见 `docs/risk-control.md` |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 
 ## 功能
 
-- 认证：注册/登录/登出、scrypt 密码哈希、服务端会话、USER/ADMIN
-- 论坛：板块、帖子、回复、点赞、作者软删除（与发单/抢单完全独立，互不写入）
-- 发单广场：分类、关键词搜索、排序、预算、地点、期望时间
-- 抢单：一口价、先到先得、并发只有一个成功；`OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
-- 我的发单：编辑、取消、删除
+- 认证：注册/登录/登出、scrypt 密码哈希、服务端会话（只存哈希）、USER/ADMIN、邮箱验证、找回密码、注销申请（30 天冷静期 + 后台/脚本匿名化清理）
+- 实名：提交姓名 + 身份证号（格式与校验位验证、HMAC 指纹），管理员审核；支持撤回（有未结束订单/违约冻结单时拒绝）
+- 协议与隐私：v1.1（2026-12-16 生效），注册须勾选同意，记录版本、时间与 IP
+- 论坛：板块、帖子、回复、点赞、编辑窗口、作者软删除、关键词搜索、收藏、转发计数
+- 发单广场：分类、关键词搜索、排序、预算、地点、期望时间；发单方编辑、取消、删除
+- 抢单：一口价、先到先得、并发只有一个成功；`PENDING_DEPOSIT → OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
+- 保证金（v32 起，站内演示支付）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算
 - 评价与信用：完成订单后双方各评一次，评分 1–5，信用分/等级
-- 私信：会话、未读数、用户搜索、发消息
-- 管理员：总览、用户角色、帖子软删除、全部订单
-- 金额：整数分，单笔不设上限（旧的单笔 8 元策略只保留在 legacy 竞标接口里）
+- 私信与治理：会话、未读数、用户搜索、发消息、拉黑、举报；后台可处理举报与封禁（封禁时自动结算其保证金）
+- 个人主页与社交：封面/头像/主题/签名装扮、关注与粉丝、动态流、通知中心
+- 图片上传：发单附图、服务凭证、头像/封面；压缩、类型与大小校验、每用户配额、过期孤图回收
+- 管理员：总览、用户角色、实名审核、帖子软删除、全部订单、举报、注销清理
+- 金额：整数分；保证金按订单快照记账
 
 ## 数据文件
 
-v0 使用 JSON 文件，单实例：
+单实例 JSON 文件存储，写入采用 tmp + rename 原子替换与进程内写锁：
 
-- `data/auth.json`
-- `data/forum.json`
-- `data/orders.json`
-- `data/messages.json`
-- `data/reviews.json`
+- 13 份业务 JSON（全部纳入 `/api/health` 自检）：`auth.json`、`forum.json`、`orders.json`、`messages.json`、`reviews.json`、`reports.json`、`risk.json`、`notifications.json`、`social.json`、`profiles.json`、`shares.json`、`payments.json`、`favorites.json`
+- `uploads.json`：图片归属与配额账本（单独由上传模块维护）
+- `uploads/`：图片本体目录（JSON 里只存 `/uploads/<name>` URL）
+- `outbox/`：未配 SMTP 时的邮件落盘目录
 
-`data/` 已 gitignore。生产环境应换 SQLite/Postgres。
+`data/`、`backups/` 均已 gitignore。生产环境若要多副本应换 SQLite/Postgres。
 
 ## 备份与恢复
 
@@ -105,47 +114,61 @@ npm run backup -- --out D:\bk --keep 30
 npm run backup -- --dry-run         # 只列出将打包的文件
 ```
 
-归档内含五份 JSON 与 `manifest.json`（生成时间、大小、sha256）。恢复步骤：
+归档内含 **14 份 JSON（13 份业务数据 + `uploads.json`）、`uploads/` 图片目录与 `manifest.json`**（生成时间、各文件大小与 sha256）。恢复步骤：
 
 1. 停掉 `node server.js`（单实例写文件，运行中恢复会被覆盖）；
-2. `tar -xzf backups/data-20261204-234439.tar.gz -C data`；
+2. `tar -xzf backups/data-20261216-235000.tar.gz -C data`（JSON 与 `uploads/` 一起回去）；
 3. 重新启动，`/api/health` 返回 200 后抽查首页与后台。
 
-备份目录同样 gitignore；不要把 `backups/` 提交到仓库。
+不要把 `backups/` 提交到仓库。
 
 ## 测试
 
 ```bash
-npx vitest run
-node scripts/verify.mjs --task T-002
-node scripts/verify.mjs --task T-003
-node scripts/verify.mjs --task T-004
+npx vitest run                 # 72 个文件 / 291 个用例
+node scripts/site-check.mjs    # 27 项站点自检
+node scripts/verify.mjs        # 10 个阶段，0 违规才算过
+npx eslint . && npx tsc --noEmit
 ```
 
-当前：96 个 Vitest 用例（21 个文件）；认证、论坛、订单、搜索、评价、私信、管理员、同源校验、健康检查、种子/备份脚本均有测试。
+测试覆盖认证、实名、协议同意、论坛、订单与抢单、保证金支付/退款/没收、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理脚本。浏览器走查脚本放在 `deploy/`（Playwright，本地与线上各跑一轮）。
 
 ## 已知限制
 
-- 单实例 JSON 文件存储，不支持多副本
-- 没有真实支付、退款、地图/定位、推送通知
-- 没有文件上传、全文搜索、举报/封禁后台
-- 没有浏览器 E2E；当前以 Vitest + 真实 HTTP 服务测试为主
-- `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束，不做任何事
-- 私信限流是单进程内存计数，重启后清零（与文件存储的单实例边界一致）
+- 单实例 JSON 文件存储，不支持多副本；跨进程写锁只有进程内队列
+- 支付是**站内演示流程**：不接真实支付网关，点「支付完成」即生成已支付流水
+- 实名核验为格式与校验位验证 + 人工审核，未接第三方实名接口；未做未成年人拦截
+- 尚无域名与 HTTPS：上线域名后需补 `COOP` 头、`COOKIE_SECURE=1` 与 `SITE_ORIGIN=https://…`
+- 邮箱验证目前非强制，未验证仍可发单
+- 搜索为关键词子串匹配，不是全文索引；无地图/定位与推送
+- `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束
+- 部分后端接口已提供但前端未接入：`/api/messages/blocks`、`/api/risk/quota`、`/api/users/:id/status`
 
 ## 目录
 
 ```text
-src/auth/      认证
-src/forum/     论坛
-src/orders/    订单/抢单
-src/messages/  私信
-src/reviews/   评价与信用
-src/admin/     管理员接口
-src/bid/       旧竞标评分（legacy）
-tests/         Vitest
-chain/         策略、schema、验收入口（无自动任务链）
-scripts/       verify / review-bids / seed / backup
-reports/       各任务 attempt 报告
-tasks/         任务卡
+server.js        HTTP 入口（node:http，无框架）
+*.html           页面静态壳（21 个）
+assets/          前端脚本与样式（nav.js 统一左侧导航）
+src/auth/        认证、会话、实名、注销清理
+src/forum/       论坛
+src/orders/      订单/抢单/风控联动
+src/payments/    保证金与支付流水（v32）
+src/favorites/   收藏
+src/messages/    私信、拉黑、举报
+src/notify/      通知中心
+src/social/      关注/粉丝/动态流
+src/profile/     主页装扮
+src/share/       转发
+src/reviews/     评价与信用
+src/uploads/     图片上传、配额、回收
+src/reports/     举报
+src/risk/        风控与处罚/申诉
+src/admin/       管理员接口
+src/bid/         旧竞标评分（legacy，仅管理员可读）
+scripts/         verify / seed / seed-drill / backup / site-check / purge-accounts / uploads-gc / mail-check 等
+tests/           Vitest（72 个文件）
+docs/            功能开发说明书、runbook、协议口径、风险控制、audit 记录
+deploy/          各轮上线脚本与浏览器走查
+chain/           策略、schema、验收入口（无自动任务链）
 ```

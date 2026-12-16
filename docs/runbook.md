@@ -12,7 +12,7 @@
 | 入口 | 公网 IP `:9022` 直连 | 有反代时才需要 `TRUST_PROXY`，见 §2.1 |
 | 账号 | `s24103160129`，应用在 `~/app` | 同机还有别的容器（9029 等），别动 |
 | 数据 | `~/app/data/*.json` + `~/app/data/uploads/` | JSON 原子写；图片独立目录 |
-| 备份 | `~/app/backups/data-<时间戳>.tar.gz` | 含 9 份 JSON + uploads + manifest |
+| 备份 | `~/app/backups/data-<时间戳>.tar.gz` | 含 13 份业务 JSON + `uploads.json` + `uploads/` 图片 + `manifest.json` |
 
 > 拓扑事实（2026-12-06 核实）：`ss -ltnp` 显示 9022 直接监听 `0.0.0.0`，nginx 没有 9022 的 `proxy_pass`，
 > 公网直连 `/api/health` 返回 200。因此线上**不设** `TRUST_PROXY`——设了也不会错，但没有收益，
@@ -138,15 +138,19 @@ tar -czf app.tar.gz --exclude=data --exclude=backups --exclude=deploy --exclude=
 curl -s http://127.0.0.1:9022/api/health          # {"ok":true,"data":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/            # 200
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/api/orders  # 200/401 均可，不能 500
-node scripts/backup.mjs --dry-run                  # 确认 9 份 JSON + uploads 都在清单里
+node scripts/backup.mjs --dry-run                  # 确认 13 份业务 JSON + uploads.json + uploads/ 都在清单里
 ```
+
+> 部署后的 sha256 核对清单必须覆盖 `server.js`、`*.html`、`assets/`、`src/`、**`scripts/` 全量（含 `scripts/lib/`）与 `package.json`**。
+> 只核对前四类会让线上运维脚本（备份 / 种子 / site-check / 迁移）悄悄停在旧版——2026-12-16 第四轮检查就发现线上 `scripts/backup.mjs` 落后、归档漏了 `payments.json`。
+> 核对命令：`(cd ~/app && find server.js package.json ./*.html assets src scripts -type f | sort | xargs sha256sum)` 与本地同口径结果比对。
 
 启动日志应依次出现：`发单平台已启动` → `[net] TRUST_PROXY ...` → `[mail] SMTP 通道 ...` → `[uploads] 图片目录 ...` → `[uploads] 垃圾回收 ...` → `[http] 监听 ...`。缺 `[net]` 或看到 `[mail] 未配置 SMTP_HOST`，说明 §2 有项没配。
 
 ## 4. 备份与恢复
 
 ```bash
-node scripts/backup.mjs                 # 归档 12 份 JSON + uploads/ + manifest.json
+node scripts/backup.mjs                 # 归档 14 份 JSON（13 份业务数据 + uploads.json）+ uploads/ + manifest.json
 node scripts/backup.mjs --dry-run       # 只看清单，不写文件
 node scripts/backup.mjs --keep 30       # 保留 30 份（默认 10）
 ```

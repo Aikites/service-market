@@ -138,9 +138,11 @@ describe('chain 入口', () => {
 });
 
 describe('数据备份', () => {
-  it('打包六个数据文件 + manifest，并按 --keep 清理旧包', async () => {
+  it('打包全部业务数据文件 + uploads.json + manifest，并按 --keep 清理旧包', async () => {
     const source = join(dir, 'seeded');
     const outDir = join(dir, 'backups');
+    // 种子不生成收藏，这里手动放一份，确认 favorites.json 会进归档（v37 补漏）。
+    writeFileSync(join(source, 'favorites.json'), '{"version":1,"items":[]}');
     const env = {
       ...process.env,
       AUTH_DATA_FILE: join(source, 'auth.json'),
@@ -157,6 +159,8 @@ describe('数据备份', () => {
       PROFILES_DATA_FILE: join(source, 'profiles.json'),
       SHARES_DATA_FILE: join(source, 'shares.json'),
       PAYMENTS_DATA_FILE: join(source, 'payments.json'),
+      FAVORITES_DATA_FILE: join(source, 'favorites.json'),
+      UPLOAD_INDEX_FILE: join(dir, 'no-uploads.json'),
       // 备份会顺带打包图片目录，这里指向不存在的路径，避免把仓库 data/uploads 卷进用例
       UPLOAD_DIR: join(dir, 'no-uploads'),
     };
@@ -178,7 +182,7 @@ describe('数据备份', () => {
     const latest = archives.sort().at(-1);
     const listed = spawnSync('tar', ['-tzf', latest], { cwd: outDir, encoding: 'utf8' });
     expect(listed.status).toBe(0);
-    for (const name of ['auth.json', 'forum.json', 'orders.json', 'messages.json', 'reviews.json', 'payments.json', 'manifest.json']) {
+    for (const name of ['auth.json', 'forum.json', 'orders.json', 'messages.json', 'reviews.json', 'favorites.json', 'payments.json', 'manifest.json']) {
       expect(listed.stdout).toContain(name);
     }
 
@@ -188,6 +192,7 @@ describe('数据备份', () => {
     // 列名字比数字更稳：以后再加数据文件时，这里会直接说清楚是哪几个。
     expect(parsed.files.map((file) => file.name).sort()).toEqual([
       'auth.json',
+      'favorites.json',
       'forum.json',
       'messages.json',
       'notifications.json',
@@ -217,6 +222,8 @@ describe('数据备份', () => {
     writeFileSync(join(source, 'auth.json'), '{"users":[]}');
     // 装扮配置也要进归档：恢复备份后皮肤不能凭空消失（v27 起）。
     writeFileSync(join(source, 'profiles.json'), '{"profiles":[]}');
+    // 上传配额账本也要进归档，否则恢复后每用户配额记录清零（v37 起）。
+    writeFileSync(join(source, 'uploads.json'), '{"version":1,"files":[]}');
 
     const result = spawnSync(process.execPath, [join(ROOT, 'scripts', 'backup.mjs'), '--out', outDir, '--keep', '0'], {
       cwd: ROOT,
@@ -233,6 +240,9 @@ describe('数据备份', () => {
         SOCIAL_DATA_FILE: join(source, 'social.json'),
         PROFILES_DATA_FILE: join(source, 'profiles.json'),
         SHARES_DATA_FILE: join(source, 'shares.json'),
+        PAYMENTS_DATA_FILE: join(source, 'payments.json'),
+        FAVORITES_DATA_FILE: join(source, 'favorites.json'),
+        UPLOAD_INDEX_FILE: join(source, 'uploads.json'),
         UPLOAD_DIR: uploads,
       },
       encoding: 'utf8',
@@ -245,6 +255,7 @@ describe('数据备份', () => {
     expect(listed.status).toBe(0);
     expect(listed.stdout).toContain('./uploads/abcdefghijklmnop.png');
     expect(listed.stdout).toContain('./profiles.json');
+    expect(listed.stdout).toContain('./uploads.json');
     expect(listed.stdout).not.toContain('notes.txt');
 
     const manifest = spawnSync('tar', ['-xzOf', archive, './manifest.json'], { cwd: outDir, encoding: 'utf8' });
