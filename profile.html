@@ -603,6 +603,36 @@
           }
           if (!response.ok || !payload.ok) throw new Error(payload.error || "资料加载失败");
           renderProfile(payload.profile);
+          await loadRiskBadges();
+        }
+
+        // 公开风控标签：GET /api/users/:id/status（v38 接入前端）——信用档位 + 近期违约标签。
+        // 只读取档位与标签，接口本身不回处罚明细；失败时安静跳过，不影响主页其它内容。
+        async function loadRiskBadges() {
+          try {
+            const response = await fetch("/api/users/" + encodeURIComponent(userId) + "/status", {
+              headers: { accept: "application/json" },
+              cache: "no-store",
+            });
+            if (!response.ok) return;
+            const payload = await response.json().catch(() => ({}));
+            if (!payload.ok) return;
+            const row = $("name-row");
+            if (!row) return;
+            for (const stale of row.querySelectorAll("[data-risk-badge]")) stale.remove();
+            if (payload.tier === "HIGH" || payload.tier === "LOW") {
+              const tierBadge = el("span", "badge " + (payload.tier === "HIGH" ? "ok" : "warn"), "信用：" + (TIER_TEXT[payload.tier] || payload.tier));
+              tierBadge.dataset.riskBadge = "tier";
+              row.appendChild(tierBadge);
+            }
+            if (payload.breach && payload.breach.breached) {
+              const breachBadge = el("span", "badge warn", payload.breach.label || "近期存在违约记录");
+              breachBadge.dataset.riskBadge = "breach";
+              row.appendChild(breachBadge);
+            }
+          } catch {
+            /* 风控标签加载失败不影响主页展示 */
+          }
         }
 
         async function loadReviews() {

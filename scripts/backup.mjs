@@ -14,6 +14,7 @@
 //   node scripts/backup.mjs --out D:\bk     # 指定输出目录
 //   node scripts/backup.mjs --keep 30       # 调整保留份数（0 表示不清理）
 //   node scripts/backup.mjs --dry-run       # 只打印将要打包的文件
+//   node scripts/backup.mjs --mirror /mnt/bk2 # 打包成功后再复制一份到第二个目录（另一块盘/NAS/同步目录）
 //
 // 恢复（先停服务，再执行）：
 //   tar -xzf backups/data-20261204-235000.tar.gz -C data
@@ -38,20 +39,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { authFilePath } from '../src/auth/store.mjs';
-import { forumFilePath } from '../src/forum/store.mjs';
-import { messagesFilePath } from '../src/messages/store.mjs';
-import { ordersFilePath } from '../src/orders/store.mjs';
-import { reportsFilePath } from '../src/reports/store.mjs';
-import { reviewsFilePath } from '../src/reviews/store.mjs';
-import { riskFilePath } from '../src/risk/store.mjs';
-import { socialFilePath } from '../src/social/store.mjs';
-import { notificationsFilePath } from '../src/notify/store.mjs';
-import { profilesFilePath } from '../src/profile/store.mjs';
-import { sharesFilePath } from '../src/share/store.mjs';
-import { paymentsFilePath } from '../src/payments/store.mjs';
-import { favoritesFilePath } from '../src/favorites/store.mjs';
-import { indexFilePath as uploadsIndexFilePath } from '../src/uploads/quota.mjs';
+import { dataSources } from './lib/backup-sources.mjs';
 import { NAME_RE, uploadDir } from '../src/uploads/service.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -65,7 +53,7 @@ const option = (name, fallback = null) => {
 };
 
 if (hasFlag('--help') || hasFlag('-h')) {
-  console.log('用法: node scripts/backup.mjs [--out <dir>] [--keep <n>] [--dry-run]');
+  console.log('用法: node scripts/backup.mjs [--out <dir>] [--keep <n>] [--mirror <dir>] [--dry-run]');
   process.exit(0);
 }
 
@@ -80,28 +68,11 @@ const KEEP = (() => {
 })();
 
 const outDir = resolve(process.cwd(), option('--out', join(ROOT, 'backups')));
+const mirrorRaw = option('--mirror', '');
+const mirrorDir = mirrorRaw ? resolve(process.cwd(), mirrorRaw) : null;
 const dryRun = hasFlag('--dry-run');
 
-const SOURCES = [
-  ['auth.json', authFilePath()],
-  ['forum.json', forumFilePath()],
-  ['orders.json', ordersFilePath()],
-  ['messages.json', messagesFilePath()],
-  ['reviews.json', reviewsFilePath()],
-  ['reports.json', reportsFilePath()],
-  ['risk.json', riskFilePath()],
-  ['notifications.json', notificationsFilePath()],
-  ['social.json', socialFilePath()],
-  // v37：收藏是用户自己的数据，漏备份会在恢复后凭空清零。
-  ['favorites.json', favoritesFilePath()],
-  // v26 / v27：转发记录与主页装扮也要一起备份，否则恢复后转发数清零、皮肤全丢。
-  ['profiles.json', profilesFilePath()],
-  ['shares.json', sharesFilePath()],
-  // v32：保证金流水是钱账，丢了就查不清谁缴过、退没退。
-  ['payments.json', paymentsFilePath()],
-  // v37：上传配额账本（不属于 /api/health 的 13 份业务数据，丢了只影响每用户配额记账）。
-  ['uploads.json', uploadsIndexFilePath()],
-];
+const SOURCES = dataSources();
 
 // 只收符合命名规则、确实是普通文件的图片：上传目录里可能有误放的其他文件。
 // 返回 null 表示目录不存在（还没人上传过图）。
@@ -287,6 +258,33 @@ function run() {
       for (const stale of archives.slice(KEEP)) {
         rmSync(join(outDir, stale), { force: true });
         console.log(`[backup] 清理旧备份 ${stale}`);
+      }
+    }
+
+    // 异地镜像：主备份目录和镜像目录不在同一处时，再复制一份并回读校验大小；
+    // 镜像失败按备份失败处理（退出码 1），让 cron 日志与巡检能发现。
+    if (mirrorDir && mirrorDir !== outDir) {
+      try {
+        mkdirSync(mirrorDir, { recursive: true });
+        const mirrorTarget = join(mirrorDir, basename(archive));
+        copyFileSync(archive, mirrorTarget);
+        if (statSync(mirrorTarget).size !== statSync(archive).size) {
+          throw new Error('mirror copy size mismatch');
+        }
+        console.log(`[backup] 已镜像到 ${mirrorTarget}`);
+        if (KEEP > 0) {
+          const mirrored = readdirSync(mirrorDir)
+            .filter((name) => /^data-\d{8}-\d{6}\.tar\.gz$/.test(name))
+            .sort()
+            .reverse();
+          for (const stale of mirrored.slice(KEEP)) {
+            rmSync(join(mirrorDir, stale), { force: true });
+            console.log(`[backup] 清理旧镜像 ${stale}`);
+          }
+        }
+      } catch (error) {
+        console.error('[backup] 镜像失败：', error && error.message ? error.message : error);
+        process.exit(1);
       }
     }
   } finally {

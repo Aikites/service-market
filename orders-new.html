@@ -45,10 +45,13 @@
       <h1>发布订单</h1>
       <p class="muted">一口价，服务商先到先得。预算不设上限，最少 ¥0.01；发布保证金最低 ¥10，缴完订单才进大厅。</p>
       <p class="gate hidden" id="realname-gate"></p>
+      <p class="quota-line hidden" id="quota-line"></p>
 
       <style>
         .gate { padding: 10px 12px; border: 1px dashed rgba(251, 191, 36, 0.45); border-radius: 10px; background: rgba(251, 191, 36, 0.07); color: #fbbf24; font-size: 13px; }
         .gate a { color: #fbbf24; text-decoration: underline; }
+        .quota-line { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
+        .quota-line[data-kind="warn"] { color: #fbbf24; }
         .hidden { display: none !important; }
       </style>
 
@@ -328,8 +331,33 @@
           }
         }
 
+        // 发单额度提示：GET /api/risk/quota（v38 接入前端）；接口不可用时安静隐藏，不阻塞发单。
+        const QUOTA_TIER = { HIGH: "高信用", NORMAL: "正常", LOW: "低信用" };
+        async function loadQuota() {
+          try {
+            const response = await fetch("/api/risk/quota", { headers: { accept: "application/json" }, cache: "no-store" });
+            if (!response.ok) return;
+            const payload = await response.json().catch(() => ({}));
+            if (!payload.ok || !payload.quota) return;
+            const quota = payload.quota;
+            const line = $("quota-line");
+            const tier = quota.limits && quota.limits.tier ? "（" + (QUOTA_TIER[quota.limits.tier] || quota.limits.tier) + "）" : "";
+            let text =
+              "今日还可发 " + quota.remaining.today + " 单 · 同时在途剩余 " + quota.remaining.activeOrders + " 单" + tier;
+            if (quota.restrictedUntil) {
+              text += "；当前发单受限，解禁时间 " + new Date(quota.restrictedUntil).toLocaleString("zh-CN", { hour12: false });
+            }
+            line.textContent = text;
+            line.dataset.kind = quota.restrictedUntil || quota.remaining.today === 0 || quota.remaining.activeOrders === 0 ? "warn" : "";
+            line.classList.remove("hidden");
+          } catch {
+            /* 额度接口不可用时不影响发单表单 */
+          }
+        }
+
         loadCategories();
         checkRealname();
+        loadQuota();
 
         // 保证金快捷金额：点一下填进输入框，仍可手改。
         function syncDepositChips() {

@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// scripts/ops-watch.mjs —— 运维巡检与主动告警（v38）。
+//
+// 每 10 分钟由 cron 跑一次（本地手动也行），检查四件事并在异常时发邮件：
+//   1. 健康检查：GET <base>/api/health 必须 200 且 {"ok":true,"data":"ok"}；
+//   2. 磁盘占用：数据/备份所在分区使用率不超过 OPS_DISK_WARN_PCT（默认 85%）；
+//   3. 最新备份：backups/ 里最新 data-*.tar.gz 距今不超过 OPS_BACKUP_MAX_AGE_HOURS（默认 26h），
+//      且通过 backup-check 的完整性与「现存数据文件无遗漏」检查；
+//   4. 异地镜像（配置了 OPS_MIRROR_DIR 才查）：镜像目录里要有同名的最新归档。
+//
+// 告警降噪：问题集合变化时立刻发；持续异常按 OPS_ALERT_COOLDOWN_MINUTES（默认 360）重发一次；
+// 从异常恢复为正常时发一封「已恢复」。状态记在 OPS_STATE_FILE（默认 data/.ops-watch-state.json）。
+//
+// 收件人：OPS_ALERT_EMAIL，未配置时退回 SMTP_FROM（线上即站点自己的 QQ 邮箱）。
+// 未配置 SMTP_HOST 时 sendMail 会写 data/outbox，不会真的发信（仅日志可见）。
+//
+// 用法：
+//   node scripts/ops-watch.mjs                       # 巡检并按需发信
+//   node scripts/ops-watch.mjs --dry-run             # 只打印检查结果，不发信、不写状态
+//   node scripts/ops-watch.mjs --base http://127.0.0.1:9022 --backup-dir backups --json
+//
+// 退出码：0 无异常 / 1 有异常 / 2 用法错误。
+
+import { existsSync, mkdirSync, readFileSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sendMail } from '../src/auth/mailer.mjs';
+import { dataSources } from './lib/backup-sources.mjs';
+import { inspectArchive, newestArchive } from './backup-check.mjs';
+
+function positive(raw, fallback) {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function opsConfig(overrides = {}) {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  return {
+    baseUrl: String(overrides.baseUrl || process.env.OPS_BASE_URL || 'http://127.0.0.1:9022').replace(/\/+$/, ''),
+    backupDir: resolve(overrides.backupDir || process.env.OPS_BACKUP_DIR || join(root, 'backups')),
+    mirrorDir: overrides.mirrorDir || process.env.OPS_MIRROR_DIR || '',
+    diskPath: overrides.diskPath || process.env.OPS_DISK_PATH || '',
+    stateFile: resolve(overrides.stateFile || process.env.OPS_STATE_FILE || join(root, 'data/.ops-watch-state.json')),
+    maxAgeHours: positive(overrides.maxAgeHours || process.env.OPS_BACKUP_MAX_AGE_HOURS, 26),
+    diskWarnPct: positive(overrides.diskWarnPct || process.env.OPS_DISK_WARN_PCT, 85),
+    cooldownMs: positive(overrides.cooldownMs || process.env.OPS_ALERT_COOLDOWN_MINUTES, 360) * 60 * 1000,
+    to: overrides.to || process.env.OPS_ALERT_EMAIL || process.env.SMTP_FROM || process.env.SMTP_USER || '',
+  };
+}
+
+async function checkHealth(baseUrl) {
+  try {
+    const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(6000) });
+    let payload = {};
+    try {
+      payload = await response.json();
+    } catch {
+      payload = {};
+    }
+    if (response.status === 200 && payload.ok === true && payload.data === 'ok') return [];
+    return [
+      {
+        code: 'health',
+        key: `health:${response.status}:${JSON.stringify(payload.broken || payload.data || null)}`,
+        message: `健康检查异常：HTTP ${response.status}，响应 ${JSON.stringify(payload).slice(0, 200)}`,
+      },
+    ];
+  } catch (error) {
+    return [
+      {
+        code: 'health',
+        key: `health:unreachable:${error && error.name ? error.name : 'Error'}`,
+        message: `健康检查请求失败：${error && error.message ? error.message : error}`,
+      },
+    ];
+  }
+}
+
+function checkDisk(diskPath, diskWarnPct) {
+  if (!diskPath) return [];
+  try {
+    const stats = statfsSync(diskPath);
+    const total = Number(stats.blocks) * Number(stats.bsize);
+    const free = Number(stats.bavail) * Number(stats.bsize);
+    if (!(total > 0)) return [];
+    const pct = Math.round(((total - free) / total) * 1000) / 10;
+    if (pct <= diskWarnPct) return [];
+    return [
+      {
+        code: 'disk',
+        key: `disk:${pct > diskWarnPct + 5 ? 'critical' : 'warn'}`,
+        message: `磁盘占用 ${pct}% 超过阈值 ${diskWarnPct}%（${diskPath}，剩余 ${(free / 1024 / 1024 / 1024).toFixed(1)} GiB）`,
+      },
+    ];
+  } catch (error) {
+    return [{ code: 'disk', key: 'disk:stat-failed', message: `无法读取磁盘使用率（${diskPath}）：${error && error.message ? error.message : error}` }];
+  }
+}
+
+function checkBackup({ backupDir, now, maxAgeHours }) {
+  const issues = [];
+  const newest = newestArchive(backupDir);
+  if (!newest) {
+    issues.push({ code: 'backup', key: 'backup:missing', message: `备份目录 ${backupDir} 里没有 data-*.tar.gz 归档` });
+    return { issues, newest: null };
+  }
+  let mtimeMs = now;
+  try {
+    mtimeMs = statSync(newest).mtimeMs;
+  } catch {
+    mtimeMs = now;
+  }
+  const ageHours = (now - mtimeMs) / 3600000;
+  if (ageHours > maxAgeHours) {
+    issues.push({
+      code: 'backup',
+      key: 'backup:stale',
+      message: `最新备份 ${newest.split(/[\\/]/).pop()} 已 ${ageHours.toFixed(1)} 小时未更新（阈值 ${maxAgeHours}h）`,
+    });
+  }
+  const checked = inspectArchive(newest, { liveSources: dataSources(), liveCheck: true });
+  for (const issue of checked.issues) {
+    issues.push({ code: 'backup', key: `backup:${issue.code}`, message: `备份归档异常：${issue.message}` });
+  }
+  return { issues, newest };
+}
+
+function checkMirror({ backupDir, mirrorDir, newest }) {
+  if (!mirrorDir) return [];
+  if (!newest) return [];
+  const name = newest.split(/[\\/]/).pop();
+  const mirrorFile = join(mirrorDir, name);
+  if (existsSync(mirrorFile)) return [];
+  return [
+    {
+      code: 'mirror',
+      key: 'mirror:missing',
+      message: `镜像目录 ${mirrorDir} 缺少最新归档 ${name}（主备份存在，但尚未同步过去）`,
+    },
+  ];
+}
+
+// 汇总所有检查；不写任何文件、不发信，便于测试与 --dry-run。
+export async function evaluateOps(config, { now = Date.now() } = {}) {
+  const issues = [];
+  issues.push(...(await checkHealth(config.baseUrl)));
+  issues.push(...checkDisk(config.diskPath, config.diskWarnPct));
+  const backup = checkBackup({ backupDir: config.backupDir, now, maxAgeHours: config.maxAgeHours });
+  issues.push(...backup.issues);
+  issues.push(...checkMirror({ mirrorDir: config.mirrorDir, newest: backup.newest }));
+  return { ok: issues.length === 0, issues, newestArchive: backup.newest };
+}
+
+export function emptyState() {
+  return { active: [], reportedAt: {} };
+}
+
+export function readState(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return {
+      active: Array.isArray(parsed.active) ? parsed.active.filter((item) => typeof item === 'string') : [],
+      reportedAt: parsed.reportedAt && typeof parsed.reportedAt === 'object' ? parsed.reportedAt : {},
+    };
+  } catch {
+    return emptyState();
+  }
+}
+
+// 根据上一次状态与本次问题集合，决定是否发信、发什么、下一份状态是什么。
+export function decideNotification(state, issues, now, cooldownMs) {
+  const keys = issues.map((issue) => issue.key);
+  const previous = new Set(state.active || []);
+  const added = keys.filter((key) => !previous.has(key));
+  const nextState = { active: keys, reportedAt: { ...(state.reportedAt || {}) } };
+
+  if (keys.length === 0) {
+    if (previous.size > 0) {
+      return { notify: 'recovery', recoveries: Array.from(previous), nextState, keys };
+    }
+    return { notify: null, recoveries: [], nextState, keys };
+  }
+
+  const lastSent = Number(state.reportedAt && state.reportedAt['*']) || 0;
+  const cooledDown = now - lastSent >= cooldownMs;
+  const shouldNotify = added.length > 0 || cooledDown;
+  if (!shouldNotify) return { notify: null, recoveries: [], nextState, keys };
+
+  nextState.reportedAt['*'] = now;
+  return { notify: added.length > 0 ? 'alert-new' : 'alert-repeat', added, nextState, keys };
+}
+
+export function buildMessage({ notify, issues, recoveries = [], config, newestArchive }) {
+  const subjectPrefix = process.env.OPS_ALERT_SUBJECT_PREFIX || '[交易站点巡检]';
+  const host = new URL(config.baseUrl).host;
+  if (notify === 'recovery') {
+    return {
+      subject: `${subjectPrefix} ${host} 已恢复`,
+      text: [`巡检已恢复正常（${new Date().toISOString()}）。`, '', `之前异常项：`, ...recoveries.map((key) => `- ${key}`), ''].join('\n'),
+    };
+  }
+  const lines = [
+    `站点 ${config.baseUrl} 巡检发现 ${issues.length} 项异常（${new Date().toISOString()}）：`,
+    '',
+    ...issues.map((issue) => `- [${issue.code}] ${issue.message}`),
+    '',
+    `最新备份归档：${newestArchive || '(无)'}`,
+    `备份目录：${config.backupDir}${config.mirrorDir ? `；镜像目录：${config.mirrorDir}` : ''}`,
+    '',
+    '处理建议：健康检查失败看 ~/watchdog.log 与 ~/app.log；备份异常看 ~/backup.log 并手动跑一次 scripts/backup.mjs。',
+  ];
+  return { subject: `${subjectPrefix} ${host} ${notify === 'alert-repeat' ? '持续异常' : '发现异常'}（${issues.length} 项）`, text: lines.join('\n') };
+}
+
+function writeState(file, state) {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8' });
+  } catch (error) {
+    console.error('[ops-watch] 写入状态文件失败：', error && error.message ? error.message : error);
+  }
+}
+
+function parseArgs(argv) {
+  const hasFlag = (flag) => argv.includes(flag);
+  const option = (name, fallback = null) => {
+    const index = argv.indexOf(name);
+    if (index < 0) return fallback;
+    const value = argv[index + 1];
+    return value && !value.startsWith('--') ? value : fallback;
+  };
+  return { hasFlag, option };
+}
+
+async function main() {
+  const { hasFlag, option } = parseArgs(process.argv.slice(2));
+  if (hasFlag('--help') || hasFlag('-h')) {
+    console.log('用法: node scripts/ops-watch.mjs [--base <url>] [--backup-dir <dir>] [--mirror-dir <dir>] [--disk-path <path>] [--to <email>] [--dry-run] [--json]');
+    process.exit(0);
+  }
+  const dryRun = hasFlag('--dry-run');
+  const config = opsConfig({
+    baseUrl: option('--base', ''),
+    backupDir: option('--backup-dir', '') || undefined,
+    mirrorDir: option('--mirror-dir', '') || undefined,
+    diskPath: option('--disk-path', ''),
+    to: option('--to', '') || undefined,
+  });
+  const now = Date.now();
+  const result = await evaluateOps(config, { now });
+  const state = dryRun ? emptyState() : readState(config.stateFile);
+  const decision = decideNotification(state, result.issues, now, config.cooldownMs);
+
+  let mail = null;
+  if (decision.notify && !dryRun) {
+    const message = buildMessage({ notify: decision.notify, issues: result.issues, recoveries: decision.recoveries, config, newestArchive: result.newestArchive });
+    if (!config.to) {
+      console.error('[ops-watch] 已判定需要发信，但没有收件人（配置 OPS_ALERT_EMAIL 或 SMTP_FROM）');
+    } else {
+      try {
+        const sent = await sendMail({ to: config.to, subject: message.subject, text: message.text });
+        mail = { to: config.to, subject: message.subject, delivered: sent.delivered };
+      } catch (error) {
+        console.error('[ops-watch] 告警邮件发送失败：', error && error.message ? error.message : error);
+        mail = { to: config.to, subject: message.subject, delivered: 'failed' };
+      }
+    }
+    writeState(config.stateFile, decision.nextState);
+  } else if (!result.ok && decision.notify && dryRun) {
+    mail = { to: config.to, subject: buildMessage({ notify: decision.notify, issues: result.issues, recoveries: decision.recoveries, config, newestArchive: result.newestArchive }).subject, delivered: 'dry-run' };
+  }
+
+  if (hasFlag('--json')) {
+    console.log(JSON.stringify({ ok: result.ok, issues: result.issues, newestArchive: result.newestArchive, notify: decision.notify, mail }, null, 2));
+  } else if (result.ok) {
+    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份与镜像均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
+  } else {
+    console.error(`[ops-watch] FAIL ${new Date(now).toISOString()} ${result.issues.length} 项异常${mail ? `，通知：${mail.delivered}` : ''}`);
+    for (const issue of result.issues) console.error(`  - [${issue.code}] ${issue.message}`);
+  }
+  process.exit(result.ok ? 0 : 1);
+}
+
+const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error('[ops-watch] 未处理异常：', error && error.stack ? error.stack : error);
+    process.exit(1);
+  });
+}

@@ -68,6 +68,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 首次启动引导管理员；不要提交真实值 |
 | `REALNAME_REQUIRED` | 是否强制实名后才能发单/接单，默认 `1`；测试与临时环境可设 `0` |
 | `REALNAME_SALT` | 身份证号指纹的 HMAC 盐；换盐会让已存指纹全部失效 |
+| `EMAIL_VERIFY_REQUIRED` | `1` 时发单/接单要求邮箱已验证（默认关闭，上线步骤见 `docs/runbook.md` §2.6） |
 | `DEPOSIT_REQUIRED` | 是否启用保证金，默认 `1`；`0` 时发单直接进大厅（仅老测试使用） |
 | `DEPOSIT_MIN_CENTS` | 保证金下限，默认 `1000`（¥10） |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 验证邮件与找回密码的唯一通道；不配则只落 `data/outbox`，用户收不到信 |
@@ -76,6 +77,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `UPLOAD_MAX_BYTES` / `UPLOAD_USER_QUOTA_BYTES` / `UPLOAD_USER_MAX_FILES` | 单张上限、每用户字节/张数配额 |
 | `ORDER_OPEN_TTL_HOURS` / `ORDER_CLAIM_TTL_HOURS` / `ORDER_DEPOSIT_TTL_HOURS` / `ORDER_SWEEP_INTERVAL_MS` | 订单超时与惰性扫单 |
 | `RISK_*` | 风控阈值（在途上限、发单/接单/取消次数、处罚时长、申诉次数等），语义见 `docs/risk-control.md` |
+| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3） |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 
@@ -114,7 +116,15 @@ npm run backup -- --out D:\bk --keep 30
 npm run backup -- --dry-run         # 只列出将打包的文件
 ```
 
-归档内含 **14 份 JSON（13 份业务数据 + `uploads.json`）、`uploads/` 图片目录与 `manifest.json`**（生成时间、各文件大小与 sha256）。恢复步骤：
+归档内含 **14 份 JSON（13 份业务数据 + `uploads.json`）、`uploads/` 图片目录与 `manifest.json`**（生成时间、各文件大小与 sha256）。
+
+```bash
+npm run backup -- --mirror /mnt/bk2          # 成功后复制一份到镜像目录（另一块盘/NAS）
+node scripts/backup-check.mjs --dir backups  # 回读归档：manifest/sha256 校验 + 现存数据文件无遗漏
+node scripts/restore-drill.mjs --dir backups # 恢复演练：解到临时目录 + 健康检查 + 保证金对账，不碰 data/
+```
+
+恢复步骤：
 
 1. 停掉 `node server.js`（单实例写文件，运行中恢复会被覆盖）；
 2. `tar -xzf backups/data-20261216-235000.tar.gz -C data`（JSON 与 `uploads/` 一起回去）；
@@ -125,7 +135,7 @@ npm run backup -- --dry-run         # 只列出将打包的文件
 ## 测试
 
 ```bash
-npx vitest run                 # 72 个文件 / 291 个用例
+npx vitest run                 # 76 个文件 / 303 个用例
 node scripts/site-check.mjs    # 27 项站点自检
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
 npx eslint . && npx tsc --noEmit
@@ -139,10 +149,10 @@ npx eslint . && npx tsc --noEmit
 - 支付是**站内演示流程**：不接真实支付网关，点「支付完成」即生成已支付流水
 - 实名核验为格式与校验位验证 + 人工审核，未接第三方实名接口；未做未成年人拦截
 - 尚无域名与 HTTPS：上线域名后需补 `COOP` 头、`COOKIE_SECURE=1` 与 `SITE_ORIGIN=https://…`
-- 邮箱验证目前非强制，未验证仍可发单
+- 邮箱验证默认非强制（`EMAIL_VERIFY_REQUIRED=1` 可开启发单/接单门禁，默认关闭以兼容历史账号）
 - 搜索为关键词子串匹配，不是全文索引；无地图/定位与推送
 - `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束
-- 部分后端接口已提供但前端未接入：`/api/messages/blocks`、`/api/risk/quota`、`/api/users/:id/status`
+- 短信/推送通知未接入；域名与 HTTPS、真实支付网关、第三方实名核验与未成年人拦截仍需外部条件或产品决策（见 `docs/runbook.md` §7）
 
 ## 目录
 
@@ -166,8 +176,8 @@ src/reports/     举报
 src/risk/        风控与处罚/申诉
 src/admin/       管理员接口
 src/bid/         旧竞标评分（legacy，仅管理员可读）
-scripts/         verify / seed / seed-drill / backup / site-check / purge-accounts / uploads-gc / mail-check 等
-tests/           Vitest（72 个文件）
+scripts/         verify / seed / seed-drill / backup / backup-check / restore-drill / ops-watch / log-rotate / release-manifest / site-check / purge-accounts / uploads-gc / mail-check / email-verify-report 等
+tests/           Vitest（76 个文件）
 docs/            功能开发说明书、runbook、协议口径、风险控制、audit 记录
 deploy/          各轮上线脚本与浏览器走查
 chain/           策略、schema、验收入口（无自动任务链）

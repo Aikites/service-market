@@ -22,6 +22,12 @@
       .thread-tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
       .thread-tools .button { padding:5px 10px; font-size:11.5px; }
       .blocked-note { padding:10px 15px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+      .blocks-panel { border-top:1px solid var(--line); }
+      .blocks-panel summary { padding:10px 14px; cursor:pointer; color:var(--muted); font-size:12px; user-select:none; }
+      .blocks-list { max-height:180px; overflow-y:auto; border-top:1px solid rgba(34,48,77,.6); }
+      .block-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; font-size:12.5px; border-bottom:1px solid rgba(34,48,77,.35); }
+      .block-row button { padding:4px 9px; font-size:11.5px; }
+      .block-empty { padding:10px 14px; color:var(--muted); font-size:12px; }
       .search { padding:11px 13px; border-bottom:1px solid var(--line); display:grid; gap:8px; }
       .search input { width:100%; padding:8px 11px; border:1px solid var(--line); border-radius:9px; background:#0a1222; color:var(--text); font:inherit; font-size:13px; }
       .conv-list { overflow-y:auto; flex:1; }
@@ -92,6 +98,10 @@
           <div class="conv-list" id="conv-list">
             <div class="state">加载中…</div>
           </div>
+          <details class="blocks-panel" id="blocks-panel">
+            <summary>我拉黑的人（<span id="blocks-count">0</span>）</summary>
+            <div class="blocks-list" id="blocks-list"><div class="block-empty">加载中…</div></div>
+          </details>
         </section>
 
         <section class="panel" aria-label="消息内容">
@@ -257,6 +267,47 @@
           if (response.status === 401) { window.location.href = "/login?next=/messages"; return; }
           conversations = payload.conversations || [];
           renderConversations();
+        }
+
+        // 黑名单管理：GET /api/messages/blocks，逐条可取消拉黑（v38 接入前端）。
+        async function loadBlocks() {
+          const list = $("blocks-list");
+          if (!list) return;
+          const { response, payload } = await api("/api/messages/blocks");
+          if (response.status === 401) { list.innerHTML = '<div class="block-empty">登录后可管理黑名单</div>'; return; }
+          if (!response.ok || !payload.ok) { list.innerHTML = '<div class="block-empty">黑名单加载失败</div>'; return; }
+          const users = payload.users || [];
+          $("blocks-count").textContent = String(users.length);
+          if (!users.length) { list.innerHTML = '<div class="block-empty">没有拉黑任何人</div>'; return; }
+          list.innerHTML = users.map((user) =>
+            '<div class="block-row"><span>' + escapeHtml(user.name || user.id) + '</span>'
+            + '<button class="button" type="button" data-unblock="' + escapeHtml(user.id) + '">取消拉黑</button></div>'
+          ).join("");
+          for (const button of list.querySelectorAll("[data-unblock]")) {
+            button.addEventListener("click", () => unblockFromList(button.dataset.unblock, button));
+          }
+        }
+
+        async function unblockFromList(id, button) {
+          const ok = await confirmDialog({
+            title: "取消拉黑",
+            description: "取消拉黑后，双方可以重新发送消息。确认？",
+            confirmText: "确认取消拉黑",
+          });
+          if (!ok) return;
+          button.disabled = true;
+          try {
+            const { response, payload } = await api("/api/messages/block/" + encodeURIComponent(id), { method: "DELETE" });
+            if (!response.ok || !payload.ok) { setMessage(payload.error || "取消拉黑失败", "error"); return; }
+            setMessage("已取消拉黑", "ok");
+            await loadBlocks();
+            await loadConversations();
+            if (peerId === id) await openThread(peerId, peerName, false);
+          } catch {
+            setMessage("网络错误", "error");
+          } finally {
+            button.disabled = false;
+          }
         }
 
         // 严格按发出先后（早 → 晚，最新在底部）渲染；同毫秒保持接口原顺序。
@@ -431,6 +482,7 @@
             setMessage(action + "成功", "ok");
             await openThread(peerId, peerName, false);
             await loadConversations();
+            await loadBlocks();
           } catch {
             setMessage("网络错误", "error");
           } finally {
@@ -670,6 +722,7 @@
         (async function init() {
           if (!(await loadMe())) return;
           await loadConversations();
+          await loadBlocks();
           const wanted = new URLSearchParams(window.location.search).get("with");
           if (wanted) await openThread(wanted, "", false);
         })();

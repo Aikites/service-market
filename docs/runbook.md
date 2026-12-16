@@ -125,6 +125,35 @@ SITE_ORIGIN=http://175.24.207.162:9022
 
 默认跟随请求协议（HTTPS 才加 Secure）。**若 TLS 在反代终结且不转发 `X-Forwarded-Proto`，保留默认会把登录挡在门外**，此时才设 `COOKIE_SECURE=1`。反过来，若你在 HTTP 上强设 `COOKIE_SECURE=1`，浏览器不会回传 Cookie，表现为「登录成功但立刻掉线」。
 
+### 2.5 域名 + HTTPS 上线清单（v38 预备完成）
+
+代码侧已就绪：HTTPS 请求自动附加 `Cross-Origin-Opener-Policy: same-origin` 与 `Strict-Transport-Security: max-age=31536000`；纯 HTTP 下不会下发这两项（浏览器会忽略 COOP 并刷控制台警告）。上线域名时按顺序做：
+
+1. **DNS 与证书**：域名 A 记录指向服务器；用云厂商证书或 Let's Encrypt（certbot/acme.sh）申请证书并配置自动续期（续期失败要能被 §4.3 的巡检/告警发现）。
+2. **前置反向代理**：推荐 Nginx/Caddy 终结 TLS 后转发到 `127.0.0.1:9022`：
+   - 转发 `X-Forwarded-Proto: https`、`X-Real-IP`、`Host`；
+   - 站点进程改为 `HOST=127.0.0.1` 只听回环，不再 `0.0.0.0` 裸露 9022。
+3. **环境变量**（只改 `~/site.env`）：`SITE_ORIGIN=https://你的域名`；`TRUST_PROXY=1`（反代在本机）或精确代理 IP 列表；`COOKIE_SECURE` 保持留空（跟随协议；只有反代不转发 `X-Forwarded-Proto` 时才设 `1`）。改完 `bash ~/run-site.sh`，启动日志确认出现 `[net] TRUST_PROXY 已开启`。
+4. **验收**：
+   ```bash
+   curl -sI https://你的域名/ | grep -iE 'strict-transport-security|cross-origin-opener-policy|x-frame-options|content-security-policy'
+   curl -sI http://你的域名/ | head -3            # 应 301/308 跳转到 https
+   curl -sI https://你的域名/api/health
+   ```
+   五项安全头（HSTS、COOP、CSP、X-Frame-Options、nosniff）齐全；伪造 `Host: evil.example.com` 请求找回密码，邮件链接仍指向 `SITE_ORIGIN`；登录后刷新不掉线（Cookie 带 Secure 且能回传）。
+5. 上线后把 `EMAIL_VERIFY_REQUIRED` 与真实支付等事项按 §2.6 / §7 的节奏推进。
+
+### 2.6 邮箱验证门禁（`EMAIL_VERIFY_REQUIRED`，v38）
+
+- 默认**关闭**；`EMAIL_VERIFY_REQUIRED=1` 时，发单（`POST /api/orders`）与接单（`POST /api/orders/:id/claim`）要求 `emailVerified === true`，否则 403「请先完成邮箱验证后再发单或接单」；管理员不受限。
+- 打开前先看覆盖情况：
+  ```bash
+  cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/email-verify-report.mjs
+  ```
+  输出 ACTIVE 账号的已验证/未验证数量与脱敏名单。未验证账号登录后在个人中心可「重新发送验证邮件」（24 小时内有效）。
+- 推荐节奏：先在 `~/site.env` 加 `export EMAIL_VERIFY_REQUIRED=1` 测试环境验证 → 通知未验证用户完成验证 → 线上打开 → 用 `ops-watch` 观察 403 投诉。回滚只需改回 `0` 并重启。
+- 第三方实名核验与未成年人拦截未接入，属产品/合规决策项，不在此开关范围内。
+
 ## 3. 升级流程
 
 ```bash
@@ -139,6 +168,9 @@ curl -s http://127.0.0.1:9022/api/health          # {"ok":true,"data":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/            # 200
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9022/api/orders  # 200/401 均可，不能 500
 node scripts/backup.mjs --dry-run                  # 确认 13 份业务 JSON + uploads.json + uploads/ 都在清单里
+node scripts/release-manifest.mjs > /tmp/expect.sha # 本地生成发布清单（server.js/package.json/*.html/assets/src/scripts 全量）
+node scripts/release-manifest.mjs --check /tmp/expect.sha   # 在线上 ~/app 执行，全部一致才继续
+node scripts/backup-check.mjs --dir ~/backups      # 回读最新归档，校验 manifest/sha256 且当前数据文件无遗漏
 ```
 
 > 部署后的 sha256 核对清单必须覆盖 `server.js`、`*.html`、`assets/`、`src/`、**`scripts/` 全量（含 `scripts/lib/`）与 `package.json`**。
@@ -153,7 +185,40 @@ node scripts/backup.mjs --dry-run                  # 确认 13 份业务 JSON + 
 node scripts/backup.mjs                 # 归档 14 份 JSON（13 份业务数据 + uploads.json）+ uploads/ + manifest.json
 node scripts/backup.mjs --dry-run       # 只看清单，不写文件
 node scripts/backup.mjs --keep 30       # 保留 30 份（默认 10）
+node scripts/backup.mjs --mirror /mnt/bk2 --keep 14   # 成功后同时复制一份到镜像目录（另一块盘/NAS/同步目录）
+node scripts/backup-check.mjs --dir backups           # 回读最新归档并核对（cron 每次备份后跑）
+node scripts/restore-drill.mjs --dir backups          # 恢复演练：解到临时目录 + 健康检查 + 保证金对账（不碰 data/）
 ```
+
+- 线上 cron 现状：`25 3 * * *` 备份（`--out ~/backups --mirror ~/backups-mirror --keep 14`）+ 同一条追加一次 `backup-check`；每日只产出一份归档，镜像目录保留同名副本。备份日志 `~/backup.log`。
+- **异地**：镜像目录必须与主备份不在同一块盘（挂载第二块盘/NAS/云盘同步目录），再定期用 `rsync`/对象存储拉走一份；当前线上镜像仍在同一台机器上，防误删不防整机故障。
+- **恢复演练**：`restore-drill.mjs` 校验归档 → 解包到系统临时目录 → 复核每个文件/图片 sha256 → 把 13+1 份数据指到临时目录跑 `checkDataHealth()` → 按流水与订单 `deposits` 快照对账（paymentId/状态/金额一致、已结束订单无 PAID 残留）。任何一步失败退出码 1。建议每周手动或 cron 跑一次并把输出留在 `~/backup.log`。
+
+### 4.2 备份为什么必须回读校验
+
+2026-12-16 第四轮检查发现线上旧版 `backup.mjs` 漏打包 `payments.json`，但 cron 每天照样退出 0、日志照样写「已生成」。现在有三道保险：
+
+1. 备份源清单只在 `scripts/lib/backup-sources.mjs` 维护一份，`backup.mjs`、`backup-check.mjs`、`restore-drill.mjs` 共用；
+2. `backup-check.mjs` 会把归档的 manifest 与实际内容逐个对 sha256，并对照当前 `data/` 里现存的数据文件——**现存的任何一个没进归档就判失败**；
+3. `ops-watch.mjs` 每 10 分钟巡检，最新归档缺失/过期（>26h）/校验失败都会邮件告警（见 §4.3）。
+
+### 4.3 巡检告警与日志切割（v38）
+
+```bash
+# 手动巡检一次（不写状态、不发信）
+cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/ops-watch.mjs --dry-run
+# 线上 cron（已配置，2026-12-16 起）每 10 分钟：
+#   */10 * * * * /bin/bash -c '. /home/s24103160129/site.env; cd /home/s24103160129/app && OPS_BACKUP_DIR=/home/s24103160129/backups OPS_MIRROR_DIR=/home/s24103160129/backups-mirror OPS_DISK_PATH=/home/s24103160129/app /home/s24103160129/runtime/node/bin/node scripts/ops-watch.mjs >> /home/s24103160129/ops-watch.log 2>&1'
+```
+
+- 检查项：`/api/health` 200 且 data ok；磁盘占用 ≤ `OPS_DISK_WARN_PCT`（默认 85%）；最新备份 ≤ `OPS_BACKUP_MAX_AGE_HOURS`（默认 26h）且通过 backup-check；配置了镜像目录时最新归档必须已镜像。
+- **注意备份目录**：线上备份在 `~/backups`（不是 `~/app/backups`），所以 cron 里必须显式给 `OPS_BACKUP_DIR=~/backups`、`OPS_MIRROR_DIR=~/backups-mirror`、`OPS_DISK_PATH=~/app`，否则巡检会误报「没有归档」或跳过磁盘检查（2026-12-16 上线时踩过，已修正）。
+- 告警邮件发到 `OPS_ALERT_EMAIL`（未配则用 `SMTP_FROM`，即站点自己的 QQ 邮箱），主题带 `[交易站点巡检]`；新异常立即发，持续异常每 360 分钟重发一次（`OPS_ALERT_COOLDOWN_MINUTES`），恢复时发「已恢复」。状态在 `data/.ops-watch-state.json`。未配置 SMTP 时邮件只落 `data/outbox`。
+- 日志切割（copytruncate，不重启进程）：
+  ```bash
+  # 每周日 04:05：超过 5MB 的日志复制到 .1 并截断原文件，保留 3 份
+  # crontab: 5 4 * * 0 cd ~/app && ~/runtime/node/bin/node scripts/log-rotate.mjs --files ~/app.log,~/watchdog.log,~/backup.log,~/ops-watch.log --max-bytes 5242880 --keep 3 >> ~/ops-watch.log 2>&1
+  ```
 
 - 归档里 `uploads/` 是相对路径，`UPLOAD_DIR=data/uploads`（默认）时可直接恢复；自定义过目录的，先解到临时目录再挪。
 - 建议 cron 每日一次并 `--out` 到独立盘；只有 JSON 没有图片的备份是**不完整**的，帖子附图会 404。
@@ -181,7 +246,7 @@ curl -s http://127.0.0.1:9022/api/health
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 72 文件 / 291 项
+npx vitest run                 # 76 文件 / 303 项
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——
@@ -201,3 +266,15 @@ npx vitest run                 # 72 文件 / 291 项
 | 接口 503「数据文件异常」 | `/api/health` 同样 503 | `data/*.json` 被改坏，用最近备份恢复；不要手改 JSON 补字段 |
 | 帖子附图 404 | `data/uploads/` 里没有对应文件 | 恢复备份时漏了 `uploads/`，见 §4 |
 | 抢单大厅一直「没有订单」 | `/api/orders` 返回 200 且 `total=0` | 惰性扫单会释放超时单；确认 `ORDER_OPEN_TTL_HOURS` 与系统时间 |
+
+## 7. 容量、日志与演进（v38）
+
+- **JSON 单实例边界**：所有写操作在进程内串行（`mutateStore` 写锁）；单文件整份读写，`data/*.json` 增长到数 MB 后每次写都会明显变慢。观测口径：`du -h data/*.json`、备份时长、请求 p95。
+- **迁移到 SQLite/Postgres 的触发条件**（满足任一即应启动，不再继续堆 JSON）：
+  1. 任一份业务 JSON 超过 **20 MB**，或备份（打包+sha256 回读）时长超过 30 秒；
+  2. 需要多实例/多进程部署或零停机发布；
+  3. 需要按时间范围/多条件聚合查询（对账报表、运营统计）而现有接口开始全量扫文件；
+  4. 单日写到触顶（`ORDER_SWEEP_INTERVAL_MS` 扫单与写锁开始出现可感知排队）。
+- **图片**：`data/uploads/` 持续增长时，先看 `scripts/uploads-gc.mjs` 预演与孤图回收；单目录超过约 10 万张或磁盘告警频繁时，再考虑按用户/日期分片或对象存储（届时备份脚本需同步支持远端拉取）。
+- **日志**：`~/app.log`、`~/watchdog.log`、`~/backup.log`、`~/ops-watch.log` 由 `scripts/log-rotate.mjs` 每周切割（见 §4.3），单份上限 5MB、保留 3 份；`ops-watch` 会在磁盘 >85% 时告警。
+- **下一步路线**：域名与 HTTPS（§2.5，代码已就绪）→ 打开邮箱验证门禁（§2.6）→ 恢复演练与镜像放到独立介质（§4）→ 真实支付网关（需商户资质，接口契约与幂等要求见 `docs/payment-gateway-plan.md`）→ 第三方实名核验/未成年人拦截（需供应商与合规评估）。

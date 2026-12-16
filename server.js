@@ -217,16 +217,27 @@ const CONTENT_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+// 是否 HTTPS 请求：直连 TLS（socket.encrypted），或启用 TRUST_PROXY 且反代声明了 X-Forwarded-Proto: https。
+// 只有在 HTTPS 下浏览器才认 COOP / HSTS；纯 HTTP 下发 COOP 会被忽略并在控制台每页刷警告，
+// 所以这两项放在 securityHeadersFor() 里按请求协议附加，基础头始终下发。
+function isHttpsRequest(req) {
+  if (!req) return false;
+  if (req.socket && req.socket.encrypted) return true;
+  if (!String(process.env.TRUST_PROXY || '').trim()) return false;
+  const proto = String((req.headers && req.headers['x-forwarded-proto']) || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
 // 全站安全响应头。页面都是内联样式/脚本，style-src 与 script-src 只能放 unsafe-inline，
 // 但仍可拦住外链脚本、form 外提交和 iframe 嵌套。
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'SAMEORIGIN',
   'referrer-policy': 'same-origin',
-  // 注意：这里刻意没有 COOP。Cross-Origin-Opener-Policy 只在「可信来源」
-  // （HTTPS 或 localhost）下才生效，纯 HTTP 站点会被浏览器直接忽略，并在控制台
-  // 每个页面刷一条警告 —— 比不加更糟。等域名与 HTTPS 上线后再按需补上。
-  // Permissions-Policy 没有这个限制，本页也确实用不到这些能力，先关掉。
+  // Permissions-Policy 没有协议限制，本页也确实用不到这些能力，先关掉。
   'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
   'content-security-policy': [
     "default-src 'self'",
@@ -241,6 +252,17 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'self'",
   ].join('; '),
 };
+
+// HTTPS 专属头：COOP 隔离跨窗口引用，HSTS 让浏览器记住一年内只走 HTTPS（v38）。
+// 域名 + HTTPS 上线后无需再改代码，这两项会自动出现。
+function securityHeadersFor(req) {
+  if (!isHttpsRequest(req)) return SECURITY_HEADERS;
+  return {
+    ...SECURITY_HEADERS,
+    'cross-origin-opener-policy': 'same-origin',
+    'strict-transport-security': 'max-age=31536000',
+  };
+}
 
 // 静态文件按 mtime 缓存：HTML 只读一次盘、只压一次，避免每个请求都 gzip。
 const fileCache = new Map();
@@ -269,7 +291,7 @@ function sendJson(res, status, payload, method = 'GET') {
   const headers = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
-    ...SECURITY_HEADERS,
+    ...securityHeadersFor(res.req),
   };
 
   if (method === 'HEAD') {
@@ -319,7 +341,7 @@ function sendFile(res, relativePath, method) {
     // 弱校验：改版后浏览器立刻拿到新文件，没改就走 304 复用。
     'cache-control': 'no-cache',
     'last-modified': lastModified.toUTCString(),
-    ...SECURITY_HEADERS,
+    ...securityHeadersFor(res.req),
   };
 
   // 协商缓存：带 If-Modified-Since 且文件没动过，回 304 空体，省掉整份传输。
@@ -330,7 +352,7 @@ function sendFile(res, relativePath, method) {
       res.writeHead(304, {
         'cache-control': 'no-cache',
         'last-modified': headers['last-modified'],
-        ...SECURITY_HEADERS,
+        ...securityHeadersFor(res.req),
       });
       return res.end();
     }
@@ -383,7 +405,7 @@ function sendHtml(res, status, html, extraHeaders = {}) {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    ...SECURITY_HEADERS,
+    ...securityHeadersFor(res.req),
     ...extraHeaders,
   });
   res.end(html);
@@ -739,7 +761,7 @@ async function handle(req, res) {
       res.writeHead(200, {
         'content-type': 'image/svg+xml',
         'cache-control': 'public, max-age=604800',
-        ...SECURITY_HEADERS,
+        ...securityHeadersFor(res.req),
       });
       return res.end(method === 'HEAD' ? undefined : FAVICON_SVG);
     }
@@ -760,7 +782,7 @@ async function handle(req, res) {
       res.writeHead(200, {
         'content-type': 'text/plain; charset=utf-8',
         'cache-control': 'public, max-age=3600',
-        ...SECURITY_HEADERS,
+        ...securityHeadersFor(res.req),
       });
       return res.end(method === 'HEAD' ? undefined : body);
     }
@@ -785,7 +807,7 @@ async function handle(req, res) {
       res.writeHead(200, {
         'content-type': 'application/xml; charset=utf-8',
         'cache-control': 'public, max-age=3600',
-        ...SECURITY_HEADERS,
+        ...securityHeadersFor(res.req),
       });
       return res.end(method === 'HEAD' ? undefined : xml);
     }

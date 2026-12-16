@@ -17,6 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { HttpError } from '../auth/http.mjs';
 import { assertRealnameAllowed } from '../auth/realname.mjs';
+import { assertEmailVerified } from '../auth/email-gate.mjs';
 import { readStore as readAuthStore } from '../auth/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
 import { CATEGORIES, categoryHint, categoryLabel, inferCategory } from './categories.mjs';
@@ -561,6 +562,8 @@ export async function createOrder({ buyerId, body }) {
   if (typeof buyerId !== 'string' || !buyerId) throw new HttpError(401, '未登录');
   // 实名门禁：没有通过实名认证不能发单（管理员除外，可用 REALNAME_REQUIRED=0 整体关闭）。
   assertRealnameAllowed(buyerId);
+  // 邮箱验证门禁：默认关闭，EMAIL_VERIFY_REQUIRED=1 时未验证邮箱不能发单（见 docs/runbook.md §2.6）。
+  assertEmailVerified(buyerId);
   const data = validateCreateOrder(body);
   const images = normalizeOrderImages(body && body.images, { userId: buyerId }) || [];
   // 保证金：发单方可以多缴，但不能低于 10 元；金额在建单时就落库，
@@ -661,6 +664,7 @@ export async function claimOrder({ orderId, userId }) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   // 接单同样要实名：没实名的人不能接单，也不能靠接单绕过发单的门槛。
   assertRealnameAllowed(userId);
+  assertEmailVerified(userId);
   // 订单不存在时直接 404：不能先报「请缴保证金」把人导去支付页，再发现单子没了。
   if (!readStore().orders.some((item) => item.id === id)) throw new HttpError(404, '订单不存在');
   // 接单保证金：没有 PAID 流水一律 402（前端据此把人导到支付页），

@@ -17,6 +17,9 @@
       .panel { margin-bottom: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
       h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.3; }
       .meta { color: var(--muted); font-size: 12px; }
+      .meta .badge { display:inline-block; margin-left:6px; padding:1px 7px; border:1px solid var(--line); border-radius:999px; font-size:11px; color:var(--muted); }
+      .meta .badge.ok { border-color:rgba(52,211,153,.45); color:#34d399; }
+      .meta .badge.warn { border-color:rgba(251,191,36,.45); color:#fbbf24; }
       .body { margin: 14px 0 0; white-space: pre-wrap; word-break: break-word; }
       .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
       .actions button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
@@ -173,6 +176,7 @@
           const authorLink = el("a", null, thread.authorName);
           authorLink.href = "/u/" + encodeURIComponent(thread.authorId);
           metaNode.appendChild(authorLink);
+          loadAuthorRisk(thread.authorId, metaNode);
           const rest = [
             formatTime(thread.createdAt),
             thread.boardName,
@@ -197,6 +201,34 @@
           dm.classList.toggle("hidden", !canDm);
           if (canDm) dm.href = "/messages?with=" + encodeURIComponent(thread.authorId);
           $("report").classList.toggle("hidden", !canDm);
+        }
+
+        // 作者风控标签：GET /api/users/:id/status（v38 接入前端）——只给不正常的档位/违约记录加徽章，正常档不打扰。
+        async function loadAuthorRisk(authorId, container) {
+          if (!authorId || !container) return;
+          try {
+            const response = await fetch("/api/users/" + encodeURIComponent(authorId) + "/status", {
+              headers: { accept: "application/json" },
+              cache: "no-store",
+            });
+            if (!response.ok) return;
+            const payload = await response.json().catch(() => ({}));
+            if (!payload.ok) return;
+            for (const stale of container.querySelectorAll("[data-risk-badge]")) stale.remove();
+            const tierText = { HIGH: "高信用", NORMAL: "正常", LOW: "低信用" };
+            if (payload.tier === "HIGH" || payload.tier === "LOW") {
+              const tierBadge = el("span", "badge " + (payload.tier === "HIGH" ? "ok" : "warn"), tierText[payload.tier] || payload.tier);
+              tierBadge.dataset.riskBadge = "tier";
+              container.appendChild(tierBadge);
+            }
+            if (payload.breach && payload.breach.breached) {
+              const breachBadge = el("span", "badge warn", payload.breach.label || "近期存在违约记录");
+              breachBadge.dataset.riskBadge = "breach";
+              container.appendChild(breachBadge);
+            }
+          } catch {
+            /* 标签加载失败不影响帖子阅读 */
+          }
         }
 
         function renderReplies(replies) {

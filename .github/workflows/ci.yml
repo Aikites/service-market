@@ -56,6 +56,9 @@ jobs:
       - name: 工厂完整性测试（8 阶段）
         run: npm run test:integrity
 
+      - name: 端到端冒烟（注册→实名→发单→保证金→接单→开始→完成）
+        run: node scripts/e2e-smoke.mjs
+
       - name: 上传 integrity-report.json
         if: always()
         uses: actions/upload-artifact@v4
