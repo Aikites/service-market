@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -121,6 +121,34 @@ describe('ops-watch 检查项', () => {
 
     const mirror = await evaluateOps(config({ mirrorDir: join(work, 'mirror-empty') }));
     expect(mirror.issues.map((item) => item.code)).toContain('mirror');
+  });
+
+  it('数据文件超阈值、实名待审超 SLA、注销到期未清理都能报出来', async () => {
+    const authFile = join(sourceDir, 'auth.json');
+    const original = readFileSync(authFile, 'utf8');
+    const oldSubmitted = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const deletionDue = new Date(Date.now() - 3600 * 1000).toISOString();
+    try {
+      writeFileSync(
+        authFile,
+        JSON.stringify({
+          version: 1,
+          users: [
+            { id: 'u1', email: 'pending@example.com', realname: { status: 'PENDING', submittedAt: oldSubmitted } },
+            { id: 'u2', email: 'leaving@example.com', deletionScheduledAt: deletionDue },
+          ],
+        })
+      );
+      const account = await evaluateOps(config());
+      const keys = account.issues.map((item) => item.key);
+      expect(keys).toContain('review:realname-sla');
+      expect(keys).toContain('account:deletion-due');
+
+      const tooLarge = await evaluateOps(config({ dataMaxMb: 0.000001 }));
+      expect(tooLarge.issues.map((item) => item.code)).toContain('data-size');
+    } finally {
+      writeFileSync(authFile, original);
+    }
   });
 
   it('最新归档漏掉现存数据文件时巡检报 backup:live-file-not-archived', async () => {

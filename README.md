@@ -77,7 +77,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `UPLOAD_MAX_BYTES` / `UPLOAD_USER_QUOTA_BYTES` / `UPLOAD_USER_MAX_FILES` | 单张上限、每用户字节/张数配额 |
 | `ORDER_OPEN_TTL_HOURS` / `ORDER_CLAIM_TTL_HOURS` / `ORDER_DEPOSIT_TTL_HOURS` / `ORDER_SWEEP_INTERVAL_MS` | 订单超时与惰性扫单 |
 | `RISK_*` | 风控阈值（在途上限、发单/接单/取消次数、处罚时长、申诉次数等），语义见 `docs/risk-control.md` |
-| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3） |
+| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_DATA_MAX_MB`、`OPS_REVIEW_SLA_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3；v39 增加数据体积与审核/注销 SLA 检查） |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 
@@ -130,18 +130,24 @@ node scripts/restore-drill.mjs --dir backups # 恢复演练：解到临时目录
 2. `tar -xzf backups/data-20261216-235000.tar.gz -C data`（JSON 与 `uploads/` 一起回去）；
 3. 重新启动，`/api/health` 返回 200 后抽查首页与后台。
 
-不要把 `backups/` 提交到仓库。
+不要把 `backups/` 提交到仓库。线上另有 `backup-check`（每日）与 `restore-drill`（每周日）cron；演示前可把线上最新归档拉到独立目录保存一份：
+```bash
+# 开发机工作区工具（不在本仓库内），拉取最新归档到 offsite-backups/ 并校验
+bash deploy/pull_offsite.sh
+```
 
 ## 测试
 
 ```bash
-npx vitest run                 # 76 个文件 / 303 个用例
+npx vitest run                 # 76 个文件 / 304 个用例
 node scripts/site-check.mjs    # 27 项站点自检
+node scripts/e2e-smoke.mjs     # 17 步 API 端到端（注册→实名→发单→保证金→接单→开始→完成）
+node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（需 npm install 与 npx playwright install chromium）
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
 npx eslint . && npx tsc --noEmit
 ```
 
-测试覆盖认证、实名、协议同意、论坛、订单与抢单、保证金支付/退款/没收、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理脚本。浏览器走查脚本放在 `deploy/`（Playwright，本地与线上各跑一轮）。
+测试覆盖认证、实名、协议同意、论坛、订单与抢单、保证金支付/退款/没收、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
 
 ## 已知限制
 
@@ -149,7 +155,7 @@ npx eslint . && npx tsc --noEmit
 - 支付是**站内演示流程**：不接真实支付网关，点「支付完成」即生成已支付流水
 - 实名核验为格式与校验位验证 + 人工审核，未接第三方实名接口；未做未成年人拦截
 - 尚无域名与 HTTPS：上线域名后需补 `COOP` 头、`COOKIE_SECURE=1` 与 `SITE_ORIGIN=https://…`
-- 邮箱验证默认非强制（`EMAIL_VERIFY_REQUIRED=1` 可开启发单/接单门禁，默认关闭以兼容历史账号）
+- 邮箱验证默认非强制（`EMAIL_VERIFY_REQUIRED=1` 可开启发单/接单门禁，默认关闭以兼容历史账号）；未验证用户登录后侧栏会显示「邮箱未验证 · 去验证」入口（v39）
 - 搜索为关键词子串匹配，不是全文索引；无地图/定位与推送
 - `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束
 - 短信/推送通知未接入；域名与 HTTPS、真实支付网关、第三方实名核验与未成年人拦截仍需外部条件或产品决策（见 `docs/runbook.md` §7）
@@ -176,7 +182,7 @@ src/reports/     举报
 src/risk/        风控与处罚/申诉
 src/admin/       管理员接口
 src/bid/         旧竞标评分（legacy，仅管理员可读）
-scripts/         verify / seed / seed-drill / backup / backup-check / restore-drill / ops-watch / log-rotate / release-manifest / site-check / purge-accounts / uploads-gc / mail-check / email-verify-report 等
+scripts/         verify / seed / seed-drill / backup / backup-check / restore-drill / ops-watch / log-rotate / release-manifest / e2e-smoke / ui-smoke / site-check / purge-accounts / uploads-gc / mail-check / email-verify-report 等
 tests/           Vitest（76 个文件）
 docs/            功能开发说明书、runbook、协议口径、风险控制、audit 记录
 deploy/          各轮上线脚本与浏览器走查

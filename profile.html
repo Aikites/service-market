@@ -1382,6 +1382,15 @@
           button.addEventListener("click", () => switchTab(button.dataset.tab));
         }
 
+        function scrollToVerify() {
+          const panel = $("verify-panel");
+          if (!panel || panel.classList.contains("hidden")) return;
+          panel.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+        window.addEventListener("hashchange", () => {
+          if (location.hash === "#verify") scrollToVerify();
+        });
+
         refreshAuth()
           .then(() => loadDresserData())
           .then(() => (userId ? loadProfile() : null))
@@ -1392,6 +1401,7 @@
           })
           .finally(() => {
             if (location.hash === "#skin" && me && userId === me.id) openDresser();
+            if (location.hash === "#verify" && me && userId === me.id) scrollToVerify();
             if (location.hash === "#realname") {
               const panel = $("realname");
               if (!panel.classList.contains("hidden")) panel.scrollIntoView({ behavior: "smooth", block: "center" });

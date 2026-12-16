@@ -150,7 +150,9 @@ SITE_ORIGIN=http://175.24.207.162:9022
   ```bash
   cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/email-verify-report.mjs
   ```
-  输出 ACTIVE 账号的已验证/未验证数量与脱敏名单。未验证账号登录后在个人中心可「重新发送验证邮件」（24 小时内有效）。
+  输出 ACTIVE 账号的已验证/未验证数量与脱敏名单。未验证账号登录后：
+  - 左侧栏账号区会显示「邮箱未验证 · 去验证 →」入口（v39），点击跳到个人中心「邮箱验证」面板；
+  - 个人中心可「发送验证邮件」（24 小时内有效）；`#verify` 可直接定位该面板。
 - 推荐节奏：先在 `~/site.env` 加 `export EMAIL_VERIFY_REQUIRED=1` 测试环境验证 → 通知未验证用户完成验证 → 线上打开 → 用 `ops-watch` 观察 403 投诉。回滚只需改回 `0` 并重启。
 - 第三方实名核验与未成年人拦截未接入，属产品/合规决策项，不在此开关范围内。
 
@@ -190,9 +192,13 @@ node scripts/backup-check.mjs --dir backups           # 回读最新归档并核
 node scripts/restore-drill.mjs --dir backups          # 恢复演练：解到临时目录 + 健康检查 + 保证金对账（不碰 data/）
 ```
 
-- 线上 cron 现状：`25 3 * * *` 备份（`--out ~/backups --mirror ~/backups-mirror --keep 14`）+ 同一条追加一次 `backup-check`；每日只产出一份归档，镜像目录保留同名副本。备份日志 `~/backup.log`。
-- **异地**：镜像目录必须与主备份不在同一块盘（挂载第二块盘/NAS/云盘同步目录），再定期用 `rsync`/对象存储拉走一份；当前线上镜像仍在同一台机器上，防误删不防整机故障。
-- **恢复演练**：`restore-drill.mjs` 校验归档 → 解包到系统临时目录 → 复核每个文件/图片 sha256 → 把 13+1 份数据指到临时目录跑 `checkDataHealth()` → 按流水与订单 `deposits` 快照对账（paymentId/状态/金额一致、已结束订单无 PAID 残留）。任何一步失败退出码 1。建议每周手动或 cron 跑一次并把输出留在 `~/backup.log`。
+- 线上 cron 现状（2026-12-17 起）：
+  - `25 3 * * *` 备份（`--out ~/backups --mirror ~/backups-mirror --keep 14`）；
+  - `35 3 * * *` `backup-check` 回读校验；
+  - `40 3 * * 0` 每周日 `restore-drill --dir ~/backups` 恢复演练（输出追加到 `~/backup.log`）。
+  每日只产出一份归档，镜像目录保留同名副本。
+- **异地**：镜像目录必须与主备份不在同一块盘（挂载第二块盘/NAS/云盘同步目录），再定期用 `rsync`/对象存储拉走一份；当前线上镜像仍在同一台机器上，防误删不防整机故障。2026-12-17 起开发机可通过工作区脚本 `deploy/pull_offsite.sh` 把线上最新归档拉到 `offsite-backups/`（保留 14 份，并用 `backup-check --no-live-check` 校验），已落一份 `data-20261216-235658.tar.gz`；这依赖开发机开机后手动/计划执行，演示前建议再拉一次。
+- **恢复演练**：`restore-drill.mjs` 校验归档 → 解包到系统临时目录 → 复核每个文件/图片 sha256 → 把 13+1 份数据指到临时目录跑 `checkDataHealth()` → 按流水与订单 `deposits` 快照对账（paymentId/状态/金额一致、已结束订单无 PAID 残留）。任何一步失败退出码 1；每周自动跑一次，结果留在 `~/backup.log`。
 
 ### 4.2 备份为什么必须回读校验
 
@@ -202,7 +208,7 @@ node scripts/restore-drill.mjs --dir backups          # 恢复演练：解到临
 2. `backup-check.mjs` 会把归档的 manifest 与实际内容逐个对 sha256，并对照当前 `data/` 里现存的数据文件——**现存的任何一个没进归档就判失败**；
 3. `ops-watch.mjs` 每 10 分钟巡检，最新归档缺失/过期（>26h）/校验失败都会邮件告警（见 §4.3）。
 
-### 4.3 巡检告警与日志切割（v38）
+### 4.3 巡检告警与日志切割（v38 / v39）
 
 ```bash
 # 手动巡检一次（不写状态、不发信）
@@ -211,9 +217,16 @@ cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/ops-watch.mjs --dry-
 #   */10 * * * * /bin/bash -c '. /home/s24103160129/site.env; cd /home/s24103160129/app && OPS_BACKUP_DIR=/home/s24103160129/backups OPS_MIRROR_DIR=/home/s24103160129/backups-mirror OPS_DISK_PATH=/home/s24103160129/app /home/s24103160129/runtime/node/bin/node scripts/ops-watch.mjs >> /home/s24103160129/ops-watch.log 2>&1'
 ```
 
-- 检查项：`/api/health` 200 且 data ok；磁盘占用 ≤ `OPS_DISK_WARN_PCT`（默认 85%）；最新备份 ≤ `OPS_BACKUP_MAX_AGE_HOURS`（默认 26h）且通过 backup-check；配置了镜像目录时最新归档必须已镜像。
+- 检查项（v39 起共 6 类）：
+  1. `/api/health` 200 且 data ok；
+  2. 磁盘占用 ≤ `OPS_DISK_WARN_PCT`（默认 85%）；
+  3. 最新备份 ≤ `OPS_BACKUP_MAX_AGE_HOURS`（默认 26h）且通过 backup-check；
+  4. 配置了镜像目录时最新归档必须已镜像；
+  5. 任一 JSON 数据文件超过 `OPS_DATA_MAX_MB`（默认 20MB）——达到 `§7` 的迁移评估条件；
+  6. 实名待审超过 `OPS_REVIEW_SLA_HOURS`（默认 24h）或注销冷静期已届满未清理（提醒到管理台处理）。
 - **注意备份目录**：线上备份在 `~/backups`（不是 `~/app/backups`），所以 cron 里必须显式给 `OPS_BACKUP_DIR=~/backups`、`OPS_MIRROR_DIR=~/backups-mirror`、`OPS_DISK_PATH=~/app`，否则巡检会误报「没有归档」或跳过磁盘检查（2026-12-16 上线时踩过，已修正）。
 - 告警邮件发到 `OPS_ALERT_EMAIL`（未配则用 `SMTP_FROM`，即站点自己的 QQ 邮箱），主题带 `[交易站点巡检]`；新异常立即发，持续异常每 360 分钟重发一次（`OPS_ALERT_COOLDOWN_MINUTES`），恢复时发「已恢复」。状态在 `data/.ops-watch-state.json`。未配置 SMTP 时邮件只落 `data/outbox`。
+- 2026-12-17 起线上 `~/site.env` 已显式写入 `export OPS_ALERT_EMAIL="$SMTP_FROM"`（默认发到站点自己的 QQ 邮箱）；要发到更常看的邮箱，改这一行即可，改完无需重启服务，cron 下次执行自动生效。
 - 日志切割（copytruncate，不重启进程）：
   ```bash
   # 每周日 04:05：超过 5MB 的日志复制到 .1 并截断原文件，保留 3 份
@@ -246,7 +259,9 @@ curl -s http://127.0.0.1:9022/api/health
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 76 文件 / 303 项
+npx vitest run                 # 76 文件 / 304 项
+node scripts/e2e-smoke.mjs     # 17 步 API 全链路（自起临时服务）
+node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（需 npm install 与 npx playwright install chromium）
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——
@@ -269,7 +284,7 @@ npx vitest run                 # 76 文件 / 303 项
 
 ## 7. 容量、日志与演进（v38）
 
-- **JSON 单实例边界**：所有写操作在进程内串行（`mutateStore` 写锁）；单文件整份读写，`data/*.json` 增长到数 MB 后每次写都会明显变慢。观测口径：`du -h data/*.json`、备份时长、请求 p95。
+- **JSON 单实例边界**：所有写操作在进程内串行（`mutateStore` 写锁）；单文件整份读写，`data/*.json` 增长到数 MB 后每次写都会明显变慢。观测口径：`du -h data/*.json`、备份时长、请求 p95；`ops-watch` 会在任一业务 JSON 超过 `OPS_DATA_MAX_MB`（默认 20MB）时主动发信告警（v39）。
 - **迁移到 SQLite/Postgres 的触发条件**（满足任一即应启动，不再继续堆 JSON）：
   1. 任一份业务 JSON 超过 **20 MB**，或备份（打包+sha256 回读）时长超过 30 秒；
   2. 需要多实例/多进程部署或零停机发布；

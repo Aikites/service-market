@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // scripts/ops-watch.mjs —— 运维巡检与主动告警（v38）。
 //
-// 每 10 分钟由 cron 跑一次（本地手动也行），检查四件事并在异常时发邮件：
+// 每 10 分钟由 cron 跑一次（本地手动也行），检查六件事并在异常时发邮件：
 //   1. 健康检查：GET <base>/api/health 必须 200 且 {"ok":true,"data":"ok"}；
 //   2. 磁盘占用：数据/备份所在分区使用率不超过 OPS_DISK_WARN_PCT（默认 85%）；
 //   3. 最新备份：backups/ 里最新 data-*.tar.gz 距今不超过 OPS_BACKUP_MAX_AGE_HOURS（默认 26h），
 //      且通过 backup-check 的完整性与「现存数据文件无遗漏」检查；
-//   4. 异地镜像（配置了 OPS_MIRROR_DIR 才查）：镜像目录里要有同名的最新归档。
+//   4. 异地镜像（配置了 OPS_MIRROR_DIR 才查）：镜像目录里要有同名的最新归档；
+//   5. 数据体积（v39）：任一 JSON 数据文件超过 OPS_DATA_MAX_MB（默认 20MB）时告警，
+//      这是 docs/runbook.md §7 约定的迁移触发条件之一；
+//   6. 账号 SLA（v39）：实名待审超过 OPS_REVIEW_SLA_HOURS（默认 24h）、注销冷静期已届满
+//      仍未清理的账号数，提醒管理员及时处理（管理台「实名」「用户」两个页签）。
 //
 // 告警降噪：问题集合变化时立刻发；持续异常按 OPS_ALERT_COOLDOWN_MINUTES（默认 360）重发一次；
 // 从异常恢复为正常时发一封「已恢复」。状态记在 OPS_STATE_FILE（默认 data/.ops-watch-state.json）。
@@ -43,6 +47,8 @@ export function opsConfig(overrides = {}) {
     stateFile: resolve(overrides.stateFile || process.env.OPS_STATE_FILE || join(root, 'data/.ops-watch-state.json')),
     maxAgeHours: positive(overrides.maxAgeHours || process.env.OPS_BACKUP_MAX_AGE_HOURS, 26),
     diskWarnPct: positive(overrides.diskWarnPct || process.env.OPS_DISK_WARN_PCT, 85),
+    dataMaxMb: positive(overrides.dataMaxMb || process.env.OPS_DATA_MAX_MB, 20),
+    reviewSlaHours: positive(overrides.reviewSlaHours || process.env.OPS_REVIEW_SLA_HOURS, 24),
     cooldownMs: positive(overrides.cooldownMs || process.env.OPS_ALERT_COOLDOWN_MINUTES, 360) * 60 * 1000,
     to: overrides.to || process.env.OPS_ALERT_EMAIL || process.env.SMTP_FROM || process.env.SMTP_USER || '',
   };
@@ -97,6 +103,80 @@ function checkDisk(diskPath, diskWarnPct) {
   }
 }
 
+function readJsonFile(file) {
+  if (!file || !existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// 数据文件体积：超过阈值说明 JSON 单文件方案快要到瓶颈，应启动迁移评估（见 runbook §7）。
+function checkDataSize(sources, maxMb) {
+  const limitBytes = maxMb * 1024 * 1024;
+  const issues = [];
+  for (const [name, file] of sources) {
+    let size = 0;
+    try {
+      if (existsSync(file)) size = statSync(file).size;
+    } catch {
+      continue;
+    }
+    if (size > limitBytes) {
+      issues.push({
+        code: 'data-size',
+        key: `data-size:${name}`,
+        message: `数据文件 ${name} 已达 ${(size / 1024 / 1024).toFixed(1)} MB（阈值 ${maxMb} MB），达到迁移 SQLite/Postgres 的评估条件（docs/runbook.md §7）`,
+      });
+    }
+  }
+  return issues;
+}
+
+// 账号 SLA：实名待审超时、注销冷静期届满未清理。只读 auth.json，不修改任何数据。
+function checkAccountSla({ authFile, now, reviewSlaHours }) {
+  const issues = [];
+  const data = readJsonFile(authFile);
+  const users = data && Array.isArray(data.users) ? data.users : [];
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  let overdueRealname = 0;
+  let oldestRealnameHours = 0;
+  let dueDeletions = 0;
+  for (const user of users) {
+    const record = user && user.realname;
+    if (record && record.status === 'PENDING') {
+      const submitted = Date.parse(record.submittedAt || '');
+      if (Number.isFinite(submitted)) {
+        const hours = (nowMs - submitted) / 3600000;
+        if (hours > reviewSlaHours) {
+          overdueRealname += 1;
+          oldestRealnameHours = Math.max(oldestRealnameHours, hours);
+        }
+      }
+    }
+    if (user && user.deletionScheduledAt) {
+      const due = Date.parse(user.deletionScheduledAt);
+      if (Number.isFinite(due) && due <= nowMs) dueDeletions += 1;
+    }
+  }
+  if (overdueRealname > 0) {
+    issues.push({
+      code: 'review',
+      key: 'review:realname-sla',
+      message: `实名待审 ${overdueRealname} 人已超过 ${reviewSlaHours}h（最长 ${oldestRealnameHours.toFixed(1)}h），请到管理台「实名」页签审核`,
+    });
+  }
+  if (dueDeletions > 0) {
+    issues.push({
+      code: 'account',
+      key: 'account:deletion-due',
+      message: `注销冷静期已届满 ${dueDeletions} 个账号尚未清理，请到管理台「用户」执行「完成注销清理」`,
+    });
+  }
+  return issues;
+}
+
 function checkBackup({ backupDir, now, maxAgeHours }) {
   const issues = [];
   const newest = newestArchive(backupDir);
@@ -143,8 +223,18 @@ function checkMirror({ backupDir, mirrorDir, newest }) {
 // 汇总所有检查；不写任何文件、不发信，便于测试与 --dry-run。
 export async function evaluateOps(config, { now = Date.now() } = {}) {
   const issues = [];
+  const sources = dataSources();
   issues.push(...(await checkHealth(config.baseUrl)));
   issues.push(...checkDisk(config.diskPath, config.diskWarnPct));
+  issues.push(...checkDataSize(sources, config.dataMaxMb ?? 20));
+  const authEntry = sources.find(([name]) => name === 'auth.json');
+  issues.push(
+    ...checkAccountSla({
+      authFile: authEntry ? authEntry[1] : '',
+      now,
+      reviewSlaHours: config.reviewSlaHours ?? 24,
+    })
+  );
   const backup = checkBackup({ backupDir: config.backupDir, now, maxAgeHours: config.maxAgeHours });
   issues.push(...backup.issues);
   issues.push(...checkMirror({ mirrorDir: config.mirrorDir, newest: backup.newest }));
@@ -207,7 +297,8 @@ export function buildMessage({ notify, issues, recoveries = [], config, newestAr
     `最新备份归档：${newestArchive || '(无)'}`,
     `备份目录：${config.backupDir}${config.mirrorDir ? `；镜像目录：${config.mirrorDir}` : ''}`,
     '',
-    '处理建议：健康检查失败看 ~/watchdog.log 与 ~/app.log；备份异常看 ~/backup.log 并手动跑一次 scripts/backup.mjs。',
+    '处理建议：健康检查失败看 ~/watchdog.log 与 ~/app.log；备份异常看 ~/backup.log 并手动跑一次 scripts/backup.mjs；',
+    '实名/注销提醒请登录管理台处理；数据体积告警请按 docs/runbook.md §7 评估迁移。',
   ];
   return { subject: `${subjectPrefix} ${host} ${notify === 'alert-repeat' ? '持续异常' : '发现异常'}（${issues.length} 项）`, text: lines.join('\n') };
 }
@@ -273,7 +364,7 @@ async function main() {
   if (hasFlag('--json')) {
     console.log(JSON.stringify({ ok: result.ok, issues: result.issues, newestArchive: result.newestArchive, notify: decision.notify, mail }, null, 2));
   } else if (result.ok) {
-    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份与镜像均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
+    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份、镜像、数据体积与账号 SLA 均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
   } else {
     console.error(`[ops-watch] FAIL ${new Date(now).toISOString()} ${result.issues.length} 项异常${mail ? `，通知：${mail.delivered}` : ''}`);
     for (const issue of result.issues) console.error(`  - [${issue.code}] ${issue.message}`);

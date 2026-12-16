@@ -339,6 +339,15 @@
       out.textContent = "退出登录";
       out.addEventListener("click", logout);
       authRow.appendChild(out);
+      // 未验证邮箱的轻提醒：只放一个入口，不打断操作；点击跳到个人中心的「邮箱验证」面板。
+      if (user.emailVerified !== true) {
+        var verify = document.createElement("a");
+        verify.className = "appnav-verify";
+        verify.href = "/profile#verify";
+        verify.textContent = "邮箱未验证 · 去验证 →";
+        verify.setAttribute("aria-label", "邮箱尚未验证，前往个人中心验证");
+        authRow.insertBefore(verify, out);
+      }
       refreshUnread();
       if (!/^\/messages/.test(pathname)) unreadTimer = window.setInterval(refreshUnread, 60000);
     } else {

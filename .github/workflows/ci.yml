@@ -68,3 +68,23 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  ui-smoke:
+    name: ui-smoke (playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 UI 冒烟依赖（Playwright + Chromium）
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: 浏览器冒烟（自起临时服务，不碰 data/）
+        run: node scripts/ui-smoke.mjs
