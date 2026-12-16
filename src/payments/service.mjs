@@ -220,12 +220,16 @@ export function findPaymentById(paymentId) {
 
 // 订单侧结算：把这一单的保证金流水按角色退款或没收。
 // roles 指定退给谁，forfeitRoles 指定没收谁；两边可以同时给（一方退、一方没收）。
+// paymentId / userId 是可选的收窄条件：抢单失败只退「本次那一笔」，封禁释放只退「那个人那一笔」，
+// 否则同一单里其他人的 PAID 流水会被连带退掉（同一单可能有多笔接单人保证金）。
 // 返回更新后的流水快照，订单里只镜像状态，不重复算钱。
 export async function settleOrderDeposits({
   orderId,
   roles = ['BUYER', 'PROVIDER'],
   forfeitRoles = [],
   reason = null,
+  paymentId = null,
+  userId = null,
 } = {}) {
   const refundSet = new Set(roles);
   const forfeitSet = new Set(forfeitRoles);
@@ -236,6 +240,8 @@ export async function settleOrderDeposits({
     const updated = [];
     for (const payment of store.payments) {
       if (payment.orderId !== orderId) continue;
+      if (paymentId && payment.id !== paymentId) continue;
+      if (userId && payment.userId !== userId) continue;
       const isRefund = refundSet.has(payment.role) && payment.status === 'PAID';
       const isForfeit = forfeitSet.has(payment.role) && payment.status === 'PAID';
       if (!isRefund && !isForfeit) continue;

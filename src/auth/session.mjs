@@ -86,8 +86,8 @@ export async function resolveSession(token) {
 
   const user = data.users.find((item) => item.id === session.userId);
   if (!user) return null;
-  // 封禁立即生效：不等会话过期，下一次请求就按未登录处理。
-  if (user.status === 'BANNED') return null;
+  // 非正常状态一律不认会话：封禁立即生效；已注销清理的账号即使旧会话没删干净也拒绝。
+  if (user.status !== 'ACTIVE') return null;
 
   return { session, user };
 }

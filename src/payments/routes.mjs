@@ -15,7 +15,7 @@
 import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireUser } from '../auth/middleware.mjs';
 import { assertRealnameAllowed } from '../auth/realname.mjs';
-import { applyBuyerDeposit, claimOrder } from '../orders/service.mjs';
+import { applyBuyerDeposit, claimOrder, getOrder } from '../orders/service.mjs';
 import { isDataError } from '../storage/data-error.mjs';
 import {
   confirmPayment,
@@ -78,15 +78,31 @@ async function handleConfirm(req, res, ctx) {
   });
 
   if (payment.role === 'PROVIDER') {
+    // 幂等：重复确认（双击 / 网络重试 / 双标签页）时，订单已经是这个人接下的，
+    // 直接返回成功，不能再走一遍 claimOrder——否则会撞「已被别人接走」并把保证金误退。
+    const current = await getOrder({ orderId: payment.orderId, viewerId: user.id }).catch((error) => {
+      if (error instanceof HttpError && error.status === 404) return null;
+      throw error;
+    });
+    const alreadyMine =
+      current &&
+      current.providerId === user.id &&
+      ['CLAIMED', 'IN_PROGRESS', 'COMPLETED'].includes(current.status);
+    if (alreadyMine) {
+      return sendJson(res, 200, { ok: true, payment, order: current, alreadyPaid });
+    }
+
     try {
       const order = await claimOrder({ orderId: payment.orderId, userId: user.id });
       return sendJson(res, 200, { ok: true, payment, order, alreadyPaid });
     } catch (error) {
       // 钱已经记成 PAID，抢单却失败：演示环境按「原路退回」处理，保证用户不吃亏。
+      // 只退本次这一笔流水：同一单可能还有别的接单人的 PAID 保证金，不能被连带退掉。
       try {
         await settleOrderDeposits({
           orderId: payment.orderId,
           roles: ['PROVIDER'],
+          paymentId: payment.id,
           reason: '抢单失败，保证金退回',
         });
       } catch (refundError) {

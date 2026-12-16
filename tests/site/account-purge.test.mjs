@@ -112,6 +112,21 @@ describe('注销到期清理', () => {
     expect(reRegister.response.status).toBe(201);
   });
 
+  it('非 ACTIVE 状态的旧会话立即失效（即使会话记录还残留）', async () => {
+    const user = await registerUser(server.base, { name: '状态兜底甲' });
+    expect((await getJson(server.base, '/api/auth/me', user.cookie)).status).toBe(200);
+
+    // 模拟：账号已被标记注销，但会话吊销那一步没成功。
+    const file = join(server.dir, 'auth.json');
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    data.users.find((item) => item.id === user.payload.user.id).status = 'DELETED';
+    writeFileSync(file, JSON.stringify(data, null, 2));
+
+    expect((await getJson(server.base, '/api/auth/me', user.cookie)).status).toBe(401);
+    const write = await postJson(server.base, '/api/forum/threads', { boardSlug: 'chat', title: '失效会话发帖', content: '这条不应该发出来，用来验证旧会话已经失效。' }, user.cookie);
+    expect(write.status).toBe(401);
+  });
+
   it('管理员账号不能被清理', async () => {
     const adminMe = await (await getJson(server.base, '/api/auth/me', adminCookie)).json();
     const self = await postJson(server.base, `/api/admin/users/${adminMe.user.id}/purge`, {}, adminCookie);

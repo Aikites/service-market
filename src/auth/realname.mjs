@@ -269,6 +269,8 @@ export function listRealnames({ status = REALNAME_STATUS.PENDING, limit = 100, o
 
 // 未结束的订单状态：有这些单时不允许撤回实名，避免交易进行到一半「查无此人」。
 const ACTIVE_ORDER_STATUSES = new Set(['PENDING_DEPOSIT', 'OPEN', 'CLAIMED', 'IN_PROGRESS']);
+// 已冻结的违约争议单：订单和聊天要留作举证，当事人的实名信息也应保留到争议处理完毕。
+const FROZEN_DISPUTE_STATUSES = new Set(['BUYER_BREACH', 'PROVIDER_BREACH']);
 
 // 用户自助撤回实名同意：清除姓名、证件掩码与指纹，撤回后发单/接单门禁立即重新生效。
 // 证件指纹一并清掉，意味着该证件之后可以重新绑定其他账号（同一时间仍只能绑定一个账号）。
@@ -276,6 +278,14 @@ export async function withdrawRealname({ userId } = {}) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
 
   const orders = readOrdersStore().orders || [];
+  const hasDisputeOrder = orders.some(
+    (order) =>
+      FROZEN_DISPUTE_STATUSES.has(order.status) &&
+      (order.buyerId === userId || order.providerId === userId)
+  );
+  if (hasDisputeOrder) {
+    throw new HttpError(409, '你有尚未处理完毕的违约争议订单，暂不能撤回实名信息，请联系管理员');
+  }
   const hasActiveOrder = orders.some(
     (order) =>
       ACTIVE_ORDER_STATUSES.has(order.status) &&

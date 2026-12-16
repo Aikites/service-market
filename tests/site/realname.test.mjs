@@ -275,6 +275,35 @@ describe('实名撤回', () => {
     expect((await me(user.cookie)).realnameStatus).toBe('NONE');
   });
 
+  it('有违约争议冻结单时不能撤回实名', async () => {
+    const user = await registerUser(server.base, { name: '撤回丁' });
+    const idNumber = makeIdNumber({ birth: '19930505', seq: '333' });
+    await postJson(server.base, '/api/auth/realname', { name: '孙八', idNumber }, user.cookie);
+    const profile = await me(user.cookie);
+    await postJson(
+      server.base,
+      `/api/admin/realnames/${profile.id}`,
+      { action: 'APPROVE', note: '通过' },
+      adminCookie
+    );
+
+    const created = await postJson(server.base, '/api/orders', orderBody({ title: '争议冻结测试单' }), user.cookie);
+    expect(created.status).toBe(201);
+    const order = (await created.json()).order;
+    const breach = await postJson(
+      server.base,
+      `/api/admin/orders/${order.id}/breach`,
+      { responsibility: 'BUYER', note: '争议待处理' },
+      adminCookie
+    );
+    expect(breach.status).toBe(200);
+
+    const blocked = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });
+    expect(blocked.status).toBe(409);
+    expect((await blocked.json()).error).toContain('违约争议');
+    expect((await me(user.cookie)).realnameStatus).toBe('APPROVED');
+  });
+
   it('未实名时撤回 409；匿名撤回 401', async () => {
     const user = await registerUser(server.base, { name: '撤回丙' });
     const none = await request(server.base, '/api/auth/realname', { method: 'DELETE', cookie: user.cookie });

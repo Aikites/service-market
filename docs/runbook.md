@@ -177,7 +177,7 @@ curl -s http://127.0.0.1:9022/api/health
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 71 文件 / 279 项
+npx vitest run                 # 72 文件 / 291 项
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——

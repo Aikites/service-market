@@ -1,10 +1,17 @@
 // 保证金全链路：发单要缴、接单要缴、金额下限 10 元、完成/取消退回、跑路没收、抢单失败退回。
 // 这个文件是唯一打开 DEPOSIT_REQUIRED=1 的用例集（其它老用例默认关掉，避免每个都先缴一遍钱）。
 
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getJson, postJson, registerUser, startServer } from './helpers.mjs';
 
 let server;
+
+async function promoteToAdmin(userId) {
+  const data = JSON.parse(readFileSync(server.authFile, 'utf8'));
+  data.users.find((item) => item.id === userId).role = 'ADMIN';
+  writeFileSync(server.authFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+}
 
 function orderBody(overrides = {}) {
   return {
@@ -180,6 +187,43 @@ describe('保证金：接单侧', () => {
     const detail = await getOrder(created.order.id, buyer.cookie);
     const aPayload = await a.json();
     expect(detail.order.providerId).toBe(aPayload.order.providerId);
+
+    // 先到者仍在履约：他的保证金必须还是 PAID，不能被后到者的退款连带退掉。
+    const winner = await getJson(
+      server.base,
+      `/api/payments/summary?orderId=${created.order.id}&role=PROVIDER`,
+      first.cookie
+    ).then((r) => r.json());
+    expect(winner.payment.status).toBe('PAID');
+    expect(detail.order.providerDeposit.status).toBe('PAID');
+  });
+
+  it('接单人重复确认支付保持幂等：不误退保证金，订单仍归本人', async () => {
+    const buyer = await registerUser(server.base, { name: '重复确认买家' });
+    const provider = await registerUser(server.base, { name: '重复确认接单者' });
+    const created = await createOrder(buyer.cookie);
+    await createAndPay(buyer.cookie, created.order.id, 'BUYER');
+    const paid = await createAndPay(provider.cookie, created.order.id, 'PROVIDER');
+    expect(paid.confirmed.status).toBe(200);
+    expect(paid.payload.order.status).toBe('CLAIMED');
+
+    // 双击 / 网络重试：同一笔流水再确认一次。
+    const again = await postJson(server.base, `/api/payments/${paid.payment.id}/confirm`, {}, provider.cookie);
+    const againPayload = await again.json();
+    expect(again.status).toBe(200);
+    expect(againPayload.ok).toBe(true);
+    expect(againPayload.alreadyPaid).toBe(true);
+    expect(againPayload.order.status).toBe('CLAIMED');
+
+    const detail = await getOrder(created.order.id, buyer.cookie);
+    expect(detail.order.providerId).toBe(paid.payload.order.providerId);
+    expect(detail.order.providerDeposit.status).toBe('PAID');
+    const summary = await getJson(
+      server.base,
+      `/api/payments/summary?orderId=${created.order.id}&role=PROVIDER`,
+      provider.cookie
+    ).then((r) => r.json());
+    expect(summary.payment.status).toBe('PAID');
   });
 });
 
@@ -294,5 +338,98 @@ describe('保证金：结算', () => {
     } finally {
       await quick.stop();
     }
+  });
+});
+
+describe('保证金：封禁清理', () => {
+  async function setupStarted() {
+    const admin = await registerUser(server.base, { name: '保证金维护员' });
+    await promoteToAdmin(admin.payload.user.id);
+    const buyer = await registerUser(server.base, { name: '封禁保证金买家' });
+    const provider = await registerUser(server.base, { name: '封禁保证金接单者' });
+    const created = await createOrder(buyer.cookie);
+    await createAndPay(buyer.cookie, created.order.id, 'BUYER');
+    await createAndPay(provider.cookie, created.order.id, 'PROVIDER');
+    await postJson(server.base, `/api/orders/${created.order.id}/start`, {}, provider.cookie);
+    return { admin, buyer, provider, orderId: created.order.id };
+  }
+
+  it('封禁发单方：进行中订单关闭，双方保证金都退回', async () => {
+    const { admin, buyer, provider, orderId } = await setupStarted();
+    const ban = await postJson(
+      server.base,
+      `/api/admin/users/${buyer.payload.user.id}/ban`,
+      { banned: true, reason: '违规发单' },
+      admin.cookie
+    );
+    expect(ban.status).toBe(200);
+    const detail = await getOrder(orderId, admin.cookie);
+    expect(detail.order.status).toBe('CANCELLED');
+    expect(detail.order.buyerDeposit.status).toBe('REFUNDED');
+    expect(detail.order.providerDeposit.status).toBe('REFUNDED');
+    const providerSummary = await getJson(
+      server.base,
+      `/api/payments/summary?orderId=${orderId}&role=PROVIDER`,
+      provider.cookie
+    ).then((r) => r.json());
+    expect(providerSummary.payment.status).toBe('REFUNDED');
+  });
+
+  it('封禁接单人（进行中）：服务中止，发单方退回、接单人没收', async () => {
+    const { admin, provider, orderId } = await setupStarted();
+    const ban = await postJson(
+      server.base,
+      `/api/admin/users/${provider.payload.user.id}/ban`,
+      { banned: true, reason: '接单后失联' },
+      admin.cookie
+    );
+    expect(ban.status).toBe(200);
+    const payload = await ban.json();
+    expect(payload.cleanup.orders.abandoned).toBe(1);
+    const detail = await getOrder(orderId, admin.cookie);
+    expect(detail.order.status).toBe('CANCELLED');
+    expect(detail.order.cancelledBy).toBe('SYSTEM');
+    expect(detail.order.buyerDeposit.status).toBe('REFUNDED');
+    expect(detail.order.providerDeposit.status).toBe('FORFEITED');
+  });
+
+  it('封禁接单人（已接未开始）：订单释放，只退他本人那笔，新接单人正常完成后退款', async () => {
+    const admin = await registerUser(server.base, { name: '释放保证金维护员' });
+    await promoteToAdmin(admin.payload.user.id);
+    const buyer = await registerUser(server.base, { name: '释放保证金买家' });
+    const bannedProvider = await registerUser(server.base, { name: '释放保证金旧接单者' });
+    const nextProvider = await registerUser(server.base, { name: '释放保证金新接单者' });
+    const created = await createOrder(buyer.cookie);
+    await createAndPay(buyer.cookie, created.order.id, 'BUYER');
+    await createAndPay(bannedProvider.cookie, created.order.id, 'PROVIDER');
+
+    const ban = await postJson(
+      server.base,
+      `/api/admin/users/${bannedProvider.payload.user.id}/ban`,
+      { banned: true, reason: '接单后失联' },
+      admin.cookie
+    );
+    expect(ban.status).toBe(200);
+    let detail = await getOrder(created.order.id, admin.cookie);
+    expect(detail.order.status).toBe('OPEN');
+    expect(detail.order.providerId).toBeNull();
+    expect(detail.order.providerDeposit.status).toBe('REFUNDED');
+    expect(detail.order.buyerDeposit.status).toBe('PAID');
+
+    // 新接单人缴款接单并完成：发单方与新接单人的保证金都应退回。
+    const next = await createAndPay(nextProvider.cookie, created.order.id, 'PROVIDER');
+    expect(next.confirmed.status).toBe(200);
+    await postJson(server.base, `/api/orders/${created.order.id}/start`, {}, nextProvider.cookie);
+    const done = await postJson(server.base, `/api/orders/${created.order.id}/complete`, {}, buyer.cookie);
+    expect(done.status).toBe(200);
+    detail = await getOrder(created.order.id, buyer.cookie);
+    expect(detail.order.buyerDeposit.status).toBe('REFUNDED');
+    expect(detail.order.providerDeposit.status).toBe('REFUNDED');
+    const nextSummary = await getJson(
+      server.base,
+      `/api/payments/summary?orderId=${created.order.id}&role=PROVIDER`,
+      nextProvider.cookie
+    ).then((r) => r.json());
+    expect(nextSummary.payment.status).toBe('REFUNDED');
   });
 });

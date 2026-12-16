@@ -230,11 +230,11 @@ function findOrder(store, orderId) {
 // 订单状态机已经落盘，所以这里两步都失败也只记日志——不能让退款失败把取消/完成回滚。
 async function settleDepositsForOrder(
   orderId,
-  { roles = ['BUYER', 'PROVIDER'], forfeitRoles = [], reason = null } = {}
+  { roles = ['BUYER', 'PROVIDER'], forfeitRoles = [], reason = null, paymentId = null, userId = null } = {}
 ) {
   if (!depositEnabled()) return;
   try {
-    const updated = await settleOrderDeposits({ orderId, roles, forfeitRoles, reason });
+    const updated = await settleOrderDeposits({ orderId, roles, forfeitRoles, reason, paymentId, userId });
     if (!updated.length) return;
     const byRole = new Map(updated.map((payment) => [payment.role, payment]));
     await mutateStore((store) => {
@@ -1104,10 +1104,12 @@ export async function deleteOrderProof({ orderId, userId, url } = {}) {
   return publicOrder(updated, userDirectory(), { viewerId: userId });
 }
 
-// 封禁时清理存量订单：
-//   - 他发布的 OPEN/CLAIMED/IN_PROGRESS 单直接关闭（账号回不来，单不该继续挂着）；
-//   - 他接的 CLAIMED 单释放回大厅，别人还能接；
-//   - 他接的 IN_PROGRESS 单转已取消并记违约，发单方可以重发。
+// 封禁 / 注销时清理存量订单（两处共用，在途订单按同一口径收尾并结算保证金）：
+//   - 他发布的 PENDING_DEPOSIT 单直接关闭（没缴钱，不进大厅）；
+//   - 他发布的 OPEN/CLAIMED/IN_PROGRESS 单直接关闭，双方已缴保证金退回；
+//   - 他接的 CLAIMED 单释放回大厅，只退他本人这笔接单保证金，别人还能接；
+//   - 他接的 IN_PROGRESS 单转已取消并记违约：发单方保证金退回，他的接单保证金没收。
+// 保证金结算必须放在订单写锁之外（payments 有自己的写队列），这里只收集待结算清单。
 export async function cancelOrdersOfUser({ userId, reason } = {}) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   const note = typeof reason === 'string' && reason.trim()
@@ -1121,11 +1123,28 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
     let abandoned = 0;
     // 被封的是对方，受影响的是另一头：每个人都需要知道自己的单被系统动了。
     const notices = [];
+    const settlements = [];
 
     for (const order of store.orders) {
       const asBuyer = order.buyerId === userId;
       const asProvider = order.providerId === userId;
       if (!asBuyer && !asProvider) continue;
+
+      if (asBuyer && order.status === 'PENDING_DEPOSIT') {
+        order.status = 'CANCELLED';
+        order.cancelledAt = at;
+        order.cancelledBy = 'SYSTEM';
+        order.cancelReason = `发单方账号被封禁，待缴保证金订单关闭：${note}`;
+        order.bannedBuyer = true;
+        order.updatedAt = at;
+        closed += 1;
+        settlements.push({
+          orderId: order.id,
+          roles: ['BUYER'],
+          reason: '待缴保证金订单关闭，已缴保证金退回',
+        });
+        continue;
+      }
 
       if (asBuyer && ['OPEN', 'CLAIMED', 'IN_PROGRESS'].includes(order.status)) {
         order.status = 'CANCELLED';
@@ -1135,6 +1154,11 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.bannedBuyer = true;
         order.updatedAt = at;
         closed += 1;
+        settlements.push({
+          orderId: order.id,
+          roles: ['BUYER', 'PROVIDER'],
+          reason: '发单方账号异常，订单关闭，保证金退回',
+        });
         if (order.providerId) {
           notices.push({
             userId: order.providerId,
@@ -1160,6 +1184,12 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.providerBanned = true;
         order.updatedAt = at;
         released += 1;
+        settlements.push({
+          orderId: order.id,
+          roles: ['PROVIDER'],
+          userId,
+          reason: '接单人账号异常，订单释放，其保证金退回',
+        });
         notices.push({
           userId: order.buyerId,
           type: NOTIFY_TYPE.ORDER_RELEASED,
@@ -1175,7 +1205,7 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
       if (asProvider && order.status === 'IN_PROGRESS') {
         order.status = 'CANCELLED';
         order.cancelledAt = at;
-        order.cancelledBy = 'PROVIDER';
+        order.cancelledBy = 'SYSTEM';
         order.cancelReason = `接单人账号被封禁，服务中止：${note}`;
         order.providerAbandoned = true;
         order.releaseCount = (order.releaseCount || 0) + 1;
@@ -1183,6 +1213,18 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
         order.providerBanned = true;
         order.updatedAt = at;
         abandoned += 1;
+        settlements.push({
+          orderId: order.id,
+          roles: ['BUYER'],
+          reason: '接单人账号异常，服务中止，发单方保证金退回',
+        });
+        settlements.push({
+          orderId: order.id,
+          roles: [],
+          forfeitRoles: ['PROVIDER'],
+          userId,
+          reason: '接单人账号异常，其保证金没收',
+        });
         notices.push({
           userId: order.buyerId,
           type: NOTIFY_TYPE.ORDER_CANCELLED,
@@ -1195,8 +1237,18 @@ export async function cancelOrdersOfUser({ userId, reason } = {}) {
       }
     }
 
-    return { closed, released, abandoned, notices };
+    return { closed, released, abandoned, notices, settlements };
   });
+
+  // 订单状态已经落盘，再逐单结算保证金（只退/只没收对应那一笔，不误伤同单其他人）。
+  for (const item of result.settlements || []) {
+    await settleDepositsForOrder(item.orderId, {
+      roles: item.roles,
+      forfeitRoles: item.forfeitRoles,
+      userId: item.userId,
+      reason: item.reason,
+    });
+  }
 
   for (const item of result.notices) {
     await notifyQuietly(item);
