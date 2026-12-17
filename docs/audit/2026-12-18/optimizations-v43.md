@@ -17,7 +17,7 @@
 - 线上口令已轮换：生成 24 位随机强口令 → 线上 `DEMO_ADMIN_PASSWORD=... ensure-demo-admin --reset` → 实测旧口令登录 401、新口令登录 200（角色 ADMIN）、管理台页面与 `/api/admin/payments` 200；新口令只记录在本地 gitignored 的 `docs/账号与访问地址.md`，未写入任何受版本控制的文件。
 - 轮换后已重新生成 `~/demo-baseline`（`demo-reset --snapshot --force`），旧基线备份在 `~/demo-baseline.bak-v42-*`，避免下次还原把旧口令哈希带回来。
 - 脱敏：`docs/audit/2026-12-18/site-inspection-v42.md` 中线上 IP/端口与旧管理员口令、演示用户旧口令替换为占位符。
-- **仍需用户操作**：GitHub 仓库 `Aikites/service-market` 转 private（或接受仍为公开）；历史审计文档/`docs/demo-data-2026-12-11.md` 等仍留有旧 IP 与演示用户口令 `abc123456`（演示用户口令未轮换，演示脚本仍在使用）。
+- **仍需用户操作**：GitHub 仓库 `Aikites/service-market` 转 private（或接受仍为公开）；历史审计文档/`docs/demo-data-2026-12-11.md` 等仍留有旧 IP 与演示用户口令（见本地 gitignored 的 `docs/账号与访问地址.md`，不在此记录）（演示用户口令未轮换，演示脚本仍在使用）。
 
 ### P3 · 文档/数据小偏差（已处理）
 
@@ -70,7 +70,7 @@
 
 ## 五、后续改进建议
 
-1. **仓库转 private**（用户操作）；演示用户口令 `abc123456` 如需继续降低暴露面，可在演示脚本允许时一并轮换，并把历史审计文档中的旧 IP/口令统一脱敏。
+1. **仓库转 private**（用户操作）；演示用户口令（见本地 gitignored 的 `docs/账号与访问地址.md`，不在此记录） 如需继续降低暴露面，可在演示脚本允许时一并轮换，并把历史审计文档中的旧 IP/口令统一脱敏。
 2. **真实渠道适配器**：新增 `channels/alipay.mjs` / `channels/wechat.mjs` 实现 `verifyNotify`（表单/RSA2、V3 证书 + AES-GCM）、`fetchBill`（真实日终账单）、`refund/queryRefund`，并让回调应答格式按渠道可配置；上线前用真实账单跑 `pay-reconcile --provider ... --bill-file` 复现差异。
 3. **对账报告反映的是生成时刻的数据**：若当日之后又还原/修改数据，报告不会自动重算；需要重算时手动 `pay-reconcile --date <日期>`。
 4. `~/app.log` 历史 `EADDRINUSE` 残留可忽略；若要清理，等日志切割或手工截断。
