@@ -13,18 +13,17 @@
 //
 // 金额与角色校验都在 service 层；这里只负责会话、同源、原始体读取与错误形状。
 
-import { createHash } from 'node:crypto';
-import { assertSameOrigin, HttpError, readJsonBody, sendJson } from '../auth/http.mjs';
+import { HttpError, assertSameOrigin, readJsonBody, sendJson } from '../auth/http.mjs';
 import { requireUser } from '../auth/middleware.mjs';
 import { assertRealnameAllowed } from '../auth/realname.mjs';
 import { applyBuyerDeposit, claimOrder, getOrder } from '../orders/service.mjs';
 import { isDataError } from '../storage/data-error.mjs';
+import { getChannel } from './channels/index.mjs';
 import {
   gatewaySecretOrThrow,
   paymentProvider,
   paymentProviderConfig,
   signGatewayNotification,
-  verifyGatewaySignature,
 } from './gateway.mjs';
 import {
   confirmPayment,
@@ -49,9 +48,9 @@ const ROUTES = [
   { method: 'POST', pattern: new RegExp(`^/api/payments/${ID}/sandbox/pay$`), handle: handleSandboxPay, public: false },
 ];
 
+// 读取原始请求体（v43）：渠道报文可能是 JSON（sandbox/微信）或表单（支付宝异步通知），
+// 这里只做大小限制，Content-Type 与解析/验签由各渠道 verifyNotify 处理。
 async function readRawBody(req, limit = 64 * 1024) {
-  const contentType = String((req.headers && req.headers['content-type']) || '').toLowerCase();
-  if (!contentType.startsWith('application/json')) throw new HttpError(415, '请求必须为 application/json');
   const declared = Number(req.headers['content-length']);
   if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, '请求体过大');
   const chunks = [];
@@ -170,82 +169,60 @@ async function handleConfirm(req, res, ctx) {
   return sendJson(res, 200, { ok: true, payment: finalized.payment, order: finalized.order, alreadyPaid: finalized.alreadyPaid });
 }
 
-// 沙箱/真实回调共用入口：先验签、再解析，再按事件分发（支付入账 / 退款结果），全部幂等。
-async function processGatewayNotification(provider, { rawBody, signature, timestamp, now = Date.now() }) {
+// 网关回调入口（v43 泛化为渠道契约）：取渠道 → 渠道 verifyNotify 验签并归一化事件 →
+// 按事件分发（payment.paid / refund.succeeded / refund.failed）。金额/渠道/交易号核对与幂等仍在 service。
+async function processGatewayNotification(provider, { rawBody, headers = {}, now = Date.now() }) {
+  const channel = getChannel(provider);
+  if (!channel.gateway || typeof channel.verifyNotify !== 'function') throw new HttpError(404, '未知支付渠道');
   const config = paymentProviderConfig();
-  if (provider !== 'sandbox') throw new HttpError(404, '未知支付渠道');
   if (config.provider !== provider) throw new HttpError(409, '当前支付渠道未启用该网关回调');
-  if (!config.secret) throw new HttpError(503, '支付回调密钥未配置（PAYMENT_WEBHOOK_SECRET）');
-  if (!verifyGatewaySignature({ rawBody, signature, timestamp, secret: config.secret, now })) {
-    throw new HttpError(401, '回调验签失败或时间戳过期');
-  }
-  if (!rawBody || rawBody.length > 64 * 1024) throw new HttpError(413, '回调报文过大');
-  let payload;
-  try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    throw new HttpError(400, '回调报文不是合法 JSON');
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new HttpError(400, '回调报文必须是 JSON 对象');
-  }
-  const event = typeof payload.event === 'string' ? payload.event : '';
-  const notifyHash = createHash('sha256').update(rawBody).digest('hex');
+  const verified = await channel.verifyNotify({ headers, rawBody, now });
+  const base = { event: (verified && verified.event) || null, ignored: false, payment: null, order: null, alreadyPaid: false, refund: null, already: false };
+  if (!verified || verified.ignored || !verified.event || !verified.data) return { ...base, ignored: true };
+  const { event, data, notifyHash } = verified;
 
   if (event === 'payment.paid') {
     const marked = await markGatewayPaymentPaid({
       provider,
-      paymentId: payload.paymentId,
-      tradeNo: payload.tradeNo,
-      amountCents: payload.amountCents,
-      currency: payload.currency,
-      method: payload.method || 'SANDBOX',
+      paymentId: data.paymentId,
+      tradeNo: data.tradeNo,
+      amountCents: data.amountCents,
+      currency: data.currency,
+      method: data.method || 'SANDBOX',
       notifyHash,
     });
     const finalized = await finalizePaidPayment({ payment: marked.payment, alreadyPaid: marked.alreadyPaid });
-    return {
-      ignored: false,
-      event,
-      payment: finalized.payment,
-      order: finalized.order,
-      alreadyPaid: marked.alreadyPaid,
-      refund: null,
-    };
+    return { ...base, payment: finalized.payment, order: finalized.order, alreadyPaid: marked.alreadyPaid };
   }
 
   // v42：渠道退款结果回调（refund.succeeded / refund.failed）。金额、币种、渠道与退款单号必须与本地一致。
   if (event === 'refund.succeeded' || event === 'refund.failed') {
     const marked = await markGatewayRefundResult({
       provider,
-      refundNo: payload.refundNo,
-      state: event === 'refund.succeeded' ? 'SUCCESS' : 'FAILED',
-      channelRefundNo: payload.channelRefundNo,
-      amountCents: payload.amountCents,
-      currency: payload.currency,
-      reason: payload.reason,
-      retryable: payload.retryable === true,
+      refundNo: data.refundNo,
+      state: data.state,
+      channelRefundNo: data.channelRefundNo,
+      amountCents: data.amountCents,
+      currency: data.currency,
+      reason: data.reason,
+      retryable: data.retryable === true,
       notifyHash,
     });
     return {
-      ignored: false,
-      event,
+      ...base,
       payment: marked.payment,
-      order: null,
-      alreadyPaid: false,
       refund: marked.payment.refund || null,
       already: marked.already,
     };
   }
 
-  return { ignored: true, event, payment: null, order: null, alreadyPaid: false, refund: null };
+  return { ...base, ignored: true };
 }
 
 async function handleNotify(req, res, ctx) {
   const provider = ctx.match[1];
   const rawBody = await readRawBody(req);
-  const signature = String((req.headers && req.headers['x-payment-signature']) || '').trim();
-  const timestamp = String((req.headers && req.headers['x-payment-timestamp']) || '').trim();
-  const result = await processGatewayNotification(provider, { rawBody, signature, timestamp });
+  const result = await processGatewayNotification(provider, { rawBody, headers: req.headers || {} });
   return sendJson(res, 200, {
     ok: true,
     code: 'SUCCESS',
@@ -283,9 +260,14 @@ async function handleSandboxPay(req, res, ctx) {
     currency: 'CNY',
     method: String(body.method || 'WECHAT').toUpperCase().slice(0, 20),
   });
-  const timestamp = String(Date.now());
+  const now = Date.now();
+  const timestamp = String(now);
   const signature = signGatewayNotification(rawBody, timestamp, secret);
-  const result = await processGatewayNotification('sandbox', { rawBody, signature, timestamp });
+  const result = await processGatewayNotification('sandbox', {
+    rawBody,
+    headers: { 'x-payment-timestamp': timestamp, 'x-payment-signature': signature },
+    now,
+  });
   return sendJson(res, 200, {
     ok: true,
     payment: result.payment,

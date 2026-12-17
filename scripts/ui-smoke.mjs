@@ -353,6 +353,18 @@ async function checkAdmin(browser, base, errors, steps, credentials, { pendingNa
     }
     steps.push(`管理台审核实名通过（${pendingNames.length} 人）`);
   }
+
+  await page.click('#tabs button[data-tab="payments"]');
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('[data-panel="payments"]');
+      const count = document.querySelector('#payment-count');
+      const rows = document.querySelectorAll('#payment-rows tr');
+      return Boolean(panel) && !panel.classList.contains('hidden') && Boolean(count) && count.textContent.includes('共') && rows.length > 0;
+    },
+    { timeout: 15000 }
+  );
+  steps.push('管理台支付退款页签加载');
   await context.close();
 }
 

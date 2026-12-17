@@ -101,6 +101,16 @@
         };
         // 保证金状态文案：快照里的状态与支付流水一一对应。
         const DEPOSIT_TEXT = { UNPAID: "待缴", PAID: "已缴", REFUNDED: "已退回", FORFEITED: "已没收", WAIVED: "免缴" };
+        // v43：REFUNDED 按渠道退款子状态细分（服务端在保证金快照附带 refundStatus，不暴露流水号）。
+        function depositText(deposit) {
+          const status = deposit && deposit.status ? deposit.status : "UNPAID";
+          if (status !== "REFUNDED") return DEPOSIT_TEXT[status] || status;
+          const rs = deposit.refundStatus;
+          if (rs === "PENDING") return "退款处理中";
+          if (rs === "FAILED") return "退款异常";
+          if (rs === "SUCCESS") return "已原路退回";
+          return "已退回";
+        }
         const $ = (id) => document.getElementById(id);
 
         // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
@@ -281,9 +291,8 @@
         function depositTag(label, deposit, fallbackCents) {
           if (!order.depositRequired) return "";
           const amount = deposit && deposit.amountCents ? deposit.amountCents : fallbackCents;
-          const status = deposit && deposit.status ? deposit.status : "UNPAID";
           return '<span class="tag">' + label + "保证金 ¥" + (Number(amount || 0) / 100).toFixed(2)
-            + " · " + (DEPOSIT_TEXT[status] || status) + "</span>";
+            + " · " + escapeHtml(depositText(deposit)) + "</span>";
         }
 
         // 取消/违约痕迹：只有当事人看得到明细（原因可能涉及双方沟通细节）。

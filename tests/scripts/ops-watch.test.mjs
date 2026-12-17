@@ -2,11 +2,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { decideNotification, emptyState, evaluateOps } from '../../scripts/ops-watch.mjs';
+import { decideNotification, emptyState, evaluateOps, reconcileReportDate } from '../../scripts/ops-watch.mjs';
 
 const SOURCE_FILES = {
   AUTH_DATA_FILE: 'auth.json',
@@ -28,6 +28,7 @@ const SOURCE_FILES = {
 let work;
 let sourceDir;
 let backupDir;
+let reconcileDir;
 let server;
 let baseUrl;
 let healthStatus = 200;
@@ -58,6 +59,7 @@ function config(overrides = {}) {
     baseUrl,
     backupDir,
     mirrorDir: '',
+    reconcileDir,
     diskPath: sourceDir,
     // 开发机磁盘可能本来就很满（本机 96%）：正常路径用 100 关掉磁盘告警，磁盘用例再显式给 0。
     diskWarnPct: 100,
@@ -70,9 +72,16 @@ beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), 'sm-opswatch-'));
   sourceDir = join(work, 'data');
   backupDir = join(work, 'backups');
+  reconcileDir = join(work, 'reconcile');
   mkdirSync(sourceDir, { recursive: true });
   mkdirSync(backupDir, { recursive: true });
+  mkdirSync(reconcileDir, { recursive: true });
   writeFileSync(join(sourceDir, 'auth.json'), '{"version":1,"users":[]}');
+  // 正常路径需要存在应有日期的平账报告；对账异常用例会临时改写它。
+  writeFileSync(
+    join(reconcileDir, `reconcile-${reconcileReportDate(Date.now())}.json`),
+    JSON.stringify({ version: 1, ok: true, summary: { diffs: 0 }, diffs: [] })
+  );
   for (const [key, name] of Object.entries(SOURCE_FILES)) process.env[key] = join(sourceDir, name);
 
   server = createServer((req, res) => {
@@ -152,6 +161,90 @@ describe('ops-watch 检查项', () => {
     } finally {
       writeFileSync(authFile, original);
     }
+  });
+
+  it('退款转人工/卡住与对账缺失/差异都能报出来；PENDING 未超时与 FAILED 待自动重试不告警', async () => {
+    const paymentsFile = join(sourceDir, 'payments.json');
+    const original = existsSync(paymentsFile) ? readFileSync(paymentsFile, 'utf8') : null;
+    const now = Date.now();
+    const old = new Date(now - 2 * 3600 * 1000).toISOString();
+    try {
+      writeFileSync(
+        paymentsFile,
+        JSON.stringify({
+          version: 1,
+          payments: [
+            {
+              id: 'pay_failed',
+              orderId: 'o1',
+              userId: 'u1',
+              role: 'BUYER',
+              amountCents: 1000,
+              status: 'REFUNDED',
+              provider: 'sandbox',
+              refund: { status: 'FAILED', no: 'rf_1_a', manual: true, requestedAt: old, nextTryAt: null, error: '原交易不可退' },
+            },
+            {
+              id: 'pay_stuck',
+              orderId: 'o2',
+              userId: 'u1',
+              role: 'BUYER',
+              amountCents: 1000,
+              status: 'REFUNDED',
+              provider: 'sandbox',
+              refund: { status: 'PENDING', no: 'rf_2_b', manual: false, requestedAt: old, attempts: 1 },
+            },
+            {
+              id: 'pay_retrying',
+              orderId: 'o3',
+              userId: 'u1',
+              role: 'BUYER',
+              amountCents: 1000,
+              status: 'REFUNDED',
+              provider: 'sandbox',
+              refund: { status: 'FAILED', no: 'rf_3_c', manual: false, requestedAt: new Date(now - 1000).toISOString(), nextTryAt: new Date(now + 30000).toISOString() },
+            },
+            {
+              id: 'pay_fresh_pending',
+              orderId: 'o4',
+              userId: 'u1',
+              role: 'BUYER',
+              amountCents: 1000,
+              status: 'REFUNDED',
+              provider: 'sandbox',
+              refund: { status: 'PENDING', no: 'rf_4_d', manual: false, requestedAt: new Date(now - 60 * 1000).toISOString() },
+            },
+          ],
+        })
+      );
+      const bad = await evaluateOps(config({ reconcileDir: join(work, 'no-reconcile') }));
+      const keys = bad.issues.map((item) => item.key);
+      expect(keys).toContain('refund:failed');
+      expect(keys).toContain('refund:stuck');
+      expect(keys).toContain('reconcile:missing');
+
+      // 对账报告有差异 → reconcile:diff；关闭 required 时不报
+      const date = reconcileReportDate(Date.now());
+      const reportFile = join(reconcileDir, `reconcile-${date}.json`);
+      writeFileSync(
+        reportFile,
+        JSON.stringify({ version: 1, ok: false, summary: { diffs: 1 }, diffs: [{ type: 'only_channel', message: '渠道多一笔' }] })
+      );
+      writeFileSync(paymentsFile, '{"version":1,"payments":[]}');
+      const diff = await evaluateOps(config());
+      expect(diff.issues.map((item) => item.key)).toContain('reconcile:diff');
+      // 关闭对账检查时不再报对账告警（删掉临时 payments.json，避免触发归档缺文件告警）
+      rmSync(paymentsFile, { force: true });
+      const off = await evaluateOps(config({ reconcileDir: join(work, 'no-reconcile'), reconcileRequired: false }));
+      expect(off.ok, JSON.stringify(off.issues)).toBe(true);
+      writeFileSync(reportFile, JSON.stringify({ version: 1, ok: true, summary: { diffs: 0 }, diffs: [] }));
+    } finally {
+      if (original === null) rmSync(paymentsFile, { force: true });
+      else writeFileSync(paymentsFile, original);
+    }
+    // 宽限期：北京时间 01:00 仍检查前天报告；04:00 检查昨天报告
+    expect(reconcileReportDate(Date.parse('2026-12-17T17:00:00.000Z'))).toBe('2026-12-16');
+    expect(reconcileReportDate(Date.parse('2026-12-17T20:00:00.000Z'))).toBe('2026-12-17');
   });
 
   it('最新归档漏掉现存数据文件时巡检报 backup:live-file-not-archived', async () => {

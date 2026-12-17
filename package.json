@@ -36,6 +36,7 @@
     "demo:reset": "node scripts/demo-reset.mjs --restore",
     "offsite:sync": "node scripts/offsite-sync.mjs",
     "pay:refunds": "node scripts/pay-refunds.mjs",
+    "pay:reconcile": "node scripts/pay-reconcile.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",

@@ -123,6 +123,26 @@
         const nextUrl = () => "/pay?order=" + encodeURIComponent(orderId) + "&role=" + encodeURIComponent(role);
         const isSandbox = () => Boolean(summary && (summary.provider === "sandbox" || (summary.payment && summary.payment.provider === "sandbox")));
         const methodLabel = (id) => (id === "WECHAT" ? "微信支付" : id === "ALIPAY" ? "支付宝" : id === "CARD" ? "银行卡" : id === "DEMO" ? "演示支付" : id || "—");
+        // v43：业务 REFUNDED 只表示应退；资金是否退回按渠道退款子状态 refund.status 展示。
+        const refundText = (payment) => {
+          if (!payment || !payment.status) return "—";
+          if (payment.status === "PAID") return "已支付";
+          if (payment.status === "FORFEITED") return "已没收";
+          if (payment.status === "REFUNDED") {
+            const rs = payment.refund && payment.refund.status;
+            if (rs === "PENDING") return "退款处理中";
+            if (rs === "FAILED") return "退款异常（已转人工处理）";
+            if (rs === "SUCCESS") return "已原路退回";
+            return "已退回";
+          }
+          return payment.status;
+        };
+        const refundHint = (payment) => {
+          const rs = payment && payment.refund && payment.refund.status;
+          if (rs === "PENDING") return "退款已提交渠道处理，到账时间以支付渠道为准，请稍后刷新查看。";
+          if (rs === "FAILED") return "退款未成功，已转人工处理；请保留支付单号并联系管理员。";
+          return "";
+        };
 
         function setMessage(text, kind) {
           $("message").textContent = text || "";
@@ -333,9 +353,10 @@
             + '<div class="kv">'
             + '<div><span>支付单号</span><b>' + escapeHtml(payment.id) + "</b></div>"
             + '<div><span>金额</span><b>' + price(payment.amountCents) + "</b></div>"
-            + '<div><span>状态</span><b>' + escapeHtml(payment.status === "REFUNDED" ? "已退回" : "已支付") + "</b></div>"
+            + '<div><span>状态</span><b>' + escapeHtml(refundText(payment)) + "</b></div>"
             + '<div><span>支付时间</span><b>' + escapeHtml(dateText(payment.paidAt)) + "</b></div>"
             + "</div>"
+            + (refundHint(payment) ? '<p class="muted">' + escapeHtml(refundHint(payment)) + "</p>" : "")
             + '<div class="actions"><a class="button primary" href="/orders/' + encodeURIComponent(orderId) + '">查看订单</a>'
             + '<a class="button" href="/hall">去发单广场</a></div></div>';
         }

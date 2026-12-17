@@ -50,7 +50,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `/messages` | 私信、会话、未读数、用户搜索 |
 | `/u/:id` | 公开个人主页（封面、签名、帖子/评价/粉丝/关注、收藏） |
 | `/profile` | 登录后跳到自己的 `/u/<id>`，含装扮与账号安全入口 |
-| `/admin.html` | 管理员后台，仅 ADMIN（总览、用户、实名审核、帖子、订单、举报、注销清理） |
+| `/admin.html` | 管理员后台，仅 ADMIN（总览、用户、实名审核、帖子、订单、举报、注销清理；v43 增加「支付退款」页签：筛选流水/退款子状态、人工重推退款） |
 | `/login`、`/register` | 登录注册（注册需勾选同意协议并确认年满 18 周岁） |
 | `/verify-email`、`/forgot-password`、`/reset-password` | 邮箱验证与找回密码 |
 | `/terms`、`/privacy` | 用户协议、隐私政策（当前 v1.1） |
@@ -74,13 +74,15 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `DEPOSIT_MIN_CENTS` | 保证金下限，默认 `1000`（¥10） |
 | `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | `demo`（默认，站内确认）或 `sandbox`（沙箱网关：下单→HMAC 回调验签→幂等入账；密钥必须显式配置） |
 | `PAYMENT_REFUND_WORKER` / `PAYMENT_REFUND_INTERVAL_MS` / `PAYMENT_REFUND_QUERY_AFTER_MS` | 渠道退款 worker（v42）：默认开启、每 15s 扫描 gateway 渠道待退流水；受理后默认 5 分钟开始主动查询；`PAYMENT_REFUND_WORKER=0` 关闭定时器改人工/ cron 跑 `scripts/pay-refunds.mjs --once`；`demo` 渠道无退款任务不动作 |
+| `PAYMENT_RECONCILE_DIR` / `OPS_RECONCILE_DIR` / `OPS_RECONCILE_REQUIRED` / `OPS_REFUND_STUCK_MINUTES` | 日终对账与巡检（v43）：`pay-reconcile.mjs` 默认输出目录（默认 `reports/reconcile`）与 `ops-watch` 读取目录（默认同上）；巡检要求应有日期（北京时间昨天，00:00–03:00 宽限为前天）存在平账报告，设 `OPS_RECONCILE_REQUIRED=0` 可关闭对账检查；`PENDING` 退款超过该分钟数（默认 30）报 `refund:stuck` |
+| `DEMO_ADMIN_PASSWORD` | 仅 `scripts/ensure-demo-admin.mjs` 读取（≥12 位）；脚本不再内置口令，加 `--reset` 重置演示管理员口令并清理其会话 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 验证邮件与找回密码的唯一通道；不配则只落 `data/outbox`，用户收不到信 |
 | `AUTH_DATA_FILE`、`FORUM_DATA_FILE`、`ORDERS_DATA_FILE`、`MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`、`REPORTS_DATA_FILE`、`RISK_DATA_FILE`、`NOTIFICATIONS_DATA_FILE`、`SOCIAL_DATA_FILE`、`PROFILES_DATA_FILE`、`SHARES_DATA_FILE`、`PAYMENTS_DATA_FILE`、`FAVORITES_DATA_FILE` | 13 份业务数据文件的路径覆盖，默认 `data/<name>.json` |
 | `UPLOAD_DIR` / `UPLOAD_INDEX_FILE` | 图片目录（默认 `data/uploads`）与上传配额账本（默认 `data/uploads.json`） |
 | `UPLOAD_MAX_BYTES` / `UPLOAD_USER_QUOTA_BYTES` / `UPLOAD_USER_MAX_FILES` | 单张上限、每用户字节/张数配额 |
 | `ORDER_OPEN_TTL_HOURS` / `ORDER_CLAIM_TTL_HOURS` / `ORDER_DEPOSIT_TTL_HOURS` / `ORDER_SWEEP_INTERVAL_MS` | 订单超时与惰性扫单 |
 | `RISK_*` | 风控阈值（在途上限、发单/接单/取消次数、处罚时长、申诉次数等），语义见 `docs/risk-control.md` |
-| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_OFFSITE_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_DATA_MAX_MB`、`OPS_REVIEW_SLA_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_WEBHOOK_URL`、`OPS_ALERT_WEBHOOK_TYPE`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3；v41 增加异地目录与群机器人 webhook） |
+| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_OFFSITE_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_DATA_MAX_MB`、`OPS_REVIEW_SLA_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_WEBHOOK_URL`、`OPS_ALERT_WEBHOOK_TYPE`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE`、`OPS_RECONCILE_DIR`、`OPS_RECONCILE_REQUIRED`、`OPS_REFUND_STUCK_MINUTES` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3；v41 增加异地目录与群机器人 webhook；v43 增加退款失败/卡住与日终对账报告检查） |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 
@@ -92,12 +94,12 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 - 论坛：板块、帖子、回复、点赞、编辑窗口、作者软删除、关键词搜索、收藏、转发计数
 - 发单广场：分类、关键词搜索、排序、预算、地点、期望时间；发单方编辑、取消、删除
 - 抢单：一口价、先到先得、并发只有一个成功；`PENDING_DEPOSIT → OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
-- 保证金（v32 起；v41 增加沙箱网关）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算；`PAYMENT_PROVIDER=sandbox` 走「下单→HMAC 回调验签→金额/币种/交易号核对→幂等入账→通知单号」，`demo` 仍为站内演示确认；v42 起渠道退款拆成 `refund` 子状态（PENDING/SUCCESS/FAILED），由退款 worker 调渠道接口推进、支持回调/主动查询/退避重试/转人工（`scripts/pay-refunds.mjs --retry` 人工重推），`demo` 仍同步退回
+- 保证金（v32 起；v41 增加沙箱网关）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算；`PAYMENT_PROVIDER=sandbox` 走「下单→HMAC 回调验签→金额/币种/交易号核对→幂等入账→通知单号」，`demo` 仍为站内演示确认；v42 起渠道退款拆成 `refund` 子状态（PENDING/SUCCESS/FAILED），由退款 worker 调渠道接口推进、支持回调/主动查询/退避重试/转人工（`scripts/pay-refunds.mjs --retry` 人工重推），`demo` 仍同步退回；v43 起日终对账脚本（`scripts/pay-reconcile.mjs`：渠道账单 ↔ `payments.json` ↔ `orders.deposits` 快照）、前端退款子状态文案与管理台「支付退款」页签/重推就绪，线上 `reports/reconcile/` 由 cron 每日生成
 - 评价与信用：完成订单后双方各评一次，评分 1–5，信用分/等级
 - 私信与治理：会话、未读数、用户搜索、发消息、拉黑、举报；后台可处理举报与封禁（封禁时自动结算其保证金）
 - 个人主页与社交：封面/头像/主题/签名装扮、关注与粉丝、动态流、通知中心
 - 图片上传：发单附图、服务凭证、头像/封面；压缩、类型与大小校验、每用户配额、过期孤图回收
-- 管理员：总览、用户角色、实名审核、帖子软删除、全部订单、举报、注销清理
+- 管理员：总览、用户角色、实名审核、帖子软删除、全部订单、举报、注销清理、支付流水与退款（v43：按状态/退款子状态筛选、失败或转人工退款重推）
 - 金额：整数分；保证金按订单快照记账
 
 ## 数据文件
@@ -143,15 +145,15 @@ bash deploy/pull_offsite.sh
 ## 测试
 
 ```bash
-npx vitest run                 # 83 个文件 / 325 个用例
+npx vitest run                 # 85 个文件 / 334 个用例
 node scripts/site-check.mjs    # 27 项站点自检
 node scripts/e2e-smoke.mjs     # 17 步 API 端到端（注册→实名→发单→保证金→接单→开始→完成）
-node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（24 项：匿名/窄屏/注册/发单/保证金/管理台审核/接单；需 npm install 与 npx playwright install chromium）
+node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（25 项：匿名/窄屏/注册/发单/保证金/管理台审核与支付退款页签/接单；需 npm install 与 npx playwright install chromium）
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
 npx eslint . && npx tsc --noEmit
 ```
 
-测试覆盖认证、实名与第三方核验适配器、年龄确认、协议同意、论坛、订单与抢单、保证金支付/退款/没收、沙箱网关回调验签与幂等、渠道退款任务（退款回调/主动查询/退避重试/转人工与命令行重推）、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、异地同步、群机器人告警、演示邮箱标记与演示基线还原。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
+测试覆盖认证、实名与第三方核验适配器、年龄确认、协议同意、论坛、订单与抢单、保证金支付/退款/没收、沙箱网关回调验签与幂等、渠道退款任务（退款回调/主动查询/退避重试/转人工、命令行与后台重推）、日终对账与快照漂移（沙箱投影/账单注入/六类差异/`--fix-snapshots`）、退款与对账巡检告警、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、异地同步、群机器人告警、演示邮箱标记与演示基线还原/续期（`--retime`）。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
 
 ## 演示前准备
 
@@ -160,6 +162,9 @@ npx eslint . && npx tsc --noEmit
 node scripts/verify-demo-emails.mjs --yes --backup-dir backups
 # 恢复到演示基线（线上示例：--baseline ~/demo-baseline --backup-dir ~/backups --mirror-dir ~/backups-mirror）
 node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-dir ~/backups
+# v43：演示基线续期——把基线中不晚于当前时间的 ISO 时间戳整体平移（订单/支付对齐到 20 分钟前，其余 5 分钟前），
+# 避免还原后 OPEN 单与 PENDING 流水超 TTL 被惰性扫单立即关闭；deploy/demo_prepare.sh 默认带 --retime
+node scripts/demo-reset.mjs --restore --yes --retime --baseline ~/demo-baseline --backup-dir ~/backups
 # 工作区一键演示准备（拉异地归档 → 线上还原基线并镜像 → 健康检查 + 巡检预演）：bash deploy/demo_prepare.sh
 ```
 
@@ -168,7 +173,7 @@ node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-
 ## 已知限制
 
 - 单实例 JSON 文件存储，不支持多副本；跨进程写锁只有进程内队列
-- 支付默认仍是**站内演示流程**（`PAYMENT_PROVIDER=demo`）；沙箱网关闭环（`sandbox`）与渠道退款任务（v42：worker/回调/查询/退避/人工重推）代码/测试已就绪，**生产真实资金划转与渠道侧退款/对账仍需商户号、证书、域名 HTTPS 与微信/支付宝适配器**（`docs/payment-gateway-plan.md` §5、§6）；渠道退款目前只有沙箱模拟（`PAYMENT_SANDBOX_REFUND_MODE`），真实渠道适配器与日终对账脚本尚未接入
+- 支付默认仍是**站内演示流程**（`PAYMENT_PROVIDER=demo`）；沙箱网关闭环（`sandbox`）与渠道退款任务（v42：worker/回调/查询/退避/人工重推）代码/测试已就绪，**生产真实资金划转与渠道侧退款/对账仍需商户号、证书、域名 HTTPS 与微信/支付宝适配器**（`docs/payment-gateway-plan.md` §5、§6）；渠道退款只有沙箱模拟（`PAYMENT_SANDBOX_REFUND_MODE`）；v43 已补日终对账脚本（`npm run pay:reconcile`）与巡检告警，但真实渠道账单/退款接口仍待适配器——沙箱 `fetchBill` 是由本地流水投影的（用于跑通链路与发现快照漂移），不能替代真实渠道账单
 - 实名默认 `manual`：本地校验 + 人工审核；`http` 第三方核验适配器已实现（HMAC 签名、失败关闭、不落证件号），但未配置真实供应商；注册年龄确认 + 实名 18 周岁校验已落地（仅靠身份证出生日期兜底，注册阶段是自报确认）
 - 域名与 HTTPS 暂缓（毕业作品阶段）：代码侧已就绪，HTTPS 请求会自动附加 `COOP` 与 `HSTS`，上线时按 `docs/runbook.md` §2.5 操作
 - 异地工具（`offsite-sync.mjs` 本地/NAS、rclone、rsync 与巡检 `OPS_OFFSITE_DIR`）已就绪，但线上尚未挂载外部 NAS/对象存储；群机器人告警已就绪，线上尚未填真实 webhook 地址
@@ -186,7 +191,7 @@ assets/          前端脚本与样式（nav.js 统一左侧导航）
 src/auth/        认证、会话、实名、注销清理
 src/forum/       论坛
 src/orders/      订单/抢单/风控联动
-src/payments/    保证金、支付流水、渠道适配（channels/）、沙箱网关/回调验签（v32/v41）与退款 worker（v42）
+src/payments/    保证金、支付流水、渠道适配（channels/）、沙箱网关/回调验签（v32/v41）、退款 worker（v42）、对账（reconcile.mjs）与管理台流水视图（admin.mjs）（v43）
 src/favorites/   收藏
 src/messages/    私信、拉黑、举报
 src/notify/      通知中心
@@ -199,8 +204,8 @@ src/reports/     举报
 src/risk/        风控与处罚/申诉
 src/admin/       管理员接口
 src/bid/         旧竞标评分（legacy，仅管理员可读）
-scripts/         verify / seed / seed-drill / backup / backup-check / restore-drill / ops-watch / log-rotate / release-manifest / e2e-smoke / ui-smoke / site-check / purge-accounts / uploads-gc / mail-check / email-verify-report / verify-demo-emails / demo-reset 等
-tests/           Vitest（77 个文件）
+scripts/         verify / seed / seed-drill / backup / backup-check / restore-drill / ops-watch / log-rotate / release-manifest / e2e-smoke / ui-smoke / site-check / purge-accounts / uploads-gc / mail-check / email-verify-report / verify-demo-emails / demo-reset / pay-refunds / pay-reconcile / ensure-demo-admin 等
+tests/           Vitest
 docs/            功能开发说明书、runbook、协议口径、风险控制、audit 记录
 deploy/          各轮上线脚本与浏览器走查
 chain/           策略、schema、验收入口（无自动任务链）

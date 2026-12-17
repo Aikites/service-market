@@ -25,6 +25,8 @@
 //   GET    /api/admin/risk/logs         风控日志
 //   GET    /api/admin/realnames         实名认证申请（?status=PENDING|APPROVED|REJECTED|ALL）
 //   POST   /api/admin/realnames/:id     审核实名 { action: APPROVE|REJECT, note }
+//   GET    /api/admin/payments          保证金流水与渠道退款（?status&refund=PENDING|SUCCESS|FAILED|MANUAL|ALL）
+//   POST   /api/admin/payments/:id/retry-refund 重置并重推移交人工/卡住的渠道退款（同一退款单号幂等）
 //
 // 安全约束：全部先过 requireAdmin；不返回 passwordHash；不允许改自己的角色，
 // 也不允许把最后一个管理员降级/封禁（否则没人能再进后台）。
@@ -37,7 +39,12 @@ import { revokeUserSessions } from '../auth/session.mjs';
 import { mutateStore as mutateAuthStore, readStore as readAuthStore } from '../auth/store.mjs';
 import { deleteThreadAsAdmin, hideThreadsOfAuthor, setThreadPinned } from '../forum/service.mjs';
 import { ensureStore as ensureForumStore, readStore as readForumStore } from '../forum/store.mjs';
+import { collectPaymentStats, listAdminPayments } from '../payments/admin.mjs';
+import { mutateStore as mutatePaymentsStore, readStore as readPaymentsStore } from '../payments/store.mjs';
+import { publicPayment } from '../payments/service.mjs';
+import { runRefundBatch } from '../payments/refund-worker.mjs';
 import { cancelOrdersOfUser, getOrder, listOrders, markOrderBreach } from '../orders/service.mjs';
+import { readStore as readOrdersStore } from '../orders/store.mjs';
 import { voidOrderReviews } from '../reviews/service.mjs';
 import {
   listAllowlist,
@@ -84,6 +91,12 @@ async function handleOverview(req, res) {
   await ensureForumStore();
 
   const auth = readAuthStore();
+  let paymentStats = null;
+  try {
+    paymentStats = collectPaymentStats(readPaymentsStore().payments);
+  } catch {
+    paymentStats = null;
+  }
   const forum = readForumStore();
   const orderStatuses = ['OPEN', 'CLAIMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'BUYER_BREACH', 'PROVIDER_BREACH'];
   const ordersByStatus = {};
@@ -119,6 +132,7 @@ async function handleOverview(req, res) {
     reports: {
       open: countOpenReports(),
     },
+    payments: paymentStats,
     risk: riskSummary(),
   });
 }
@@ -560,6 +574,60 @@ async function handleRiskLogs(req, res, ctx) {
   return sendJson(res, 200, { ok: true, total: logs.length, logs });
 }
 
+async function handlePayments(req, res, ctx) {
+  await requireAdmin(req);
+  const auth = readAuthStore();
+  let orders = [];
+  try {
+    orders = readOrdersStore().orders;
+  } catch {
+    orders = [];
+  }
+  const result = listAdminPayments({
+    payments: readPaymentsStore().payments,
+    users: auth.users,
+    orders,
+    status: ctx.searchParams.get('status') || 'ALL',
+    refund: ctx.searchParams.get('refund') || 'ALL',
+    limit: clampInt(ctx.searchParams.get('limit'), 100, 1, 300),
+    offset: clampInt(ctx.searchParams.get('offset'), 0, 0, 100000),
+  });
+  return sendJson(res, 200, { ok: true, ...result });
+}
+
+async function handlePaymentRetryRefund(req, res, ctx) {
+  assertSameOrigin(req);
+  const { user } = await requireAdmin(req);
+  const paymentId = ctx.match[1];
+  const reset = await mutatePaymentsStore((store) => {
+    const payment = store.payments.find((item) => item.id === paymentId);
+    if (!payment) throw new HttpError(404, '支付流水不存在');
+    if (!payment.refund) throw new HttpError(409, '该流水没有渠道退款任务（demo 渠道或尚未发生退款）');
+    if (payment.refund.status === 'SUCCESS') throw new HttpError(409, '该笔退款已成功，无需重推');
+    const now = new Date().toISOString();
+    payment.refund.status = 'PENDING';
+    payment.refund.attempts = 0;
+    payment.refund.queries = 0;
+    payment.refund.manual = false;
+    payment.refund.nextTryAt = now;
+    payment.refund.lastAttemptAt = null;
+    payment.refund.error = null;
+    payment.updatedAt = now;
+    return { paymentId, refundNo: payment.refund.no };
+  });
+  // 立即跑一轮退款批次（单进程内与定时 worker 互斥），让管理台马上看到结果；
+  // 失败也会由定时 worker 按退避继续处理。
+  const batch = await runRefundBatch({ limit: 20 });
+  const after = readPaymentsStore().payments.find((item) => item.id === paymentId);
+  console.log(`[admin] ${user.id} 重推退款 ${paymentId}（${reset.refundNo}）`);
+  return sendJson(res, 200, {
+    ok: true,
+    retried: reset,
+    batch: { attempted: batch.attempted, skipped: Boolean(batch.skipped) },
+    payment: after ? publicPayment(after) : null,
+  });
+}
+
 const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/overview$/, handle: handleOverview },
   { method: 'GET', pattern: /^\/api\/admin\/users$/, handle: handleUsers },
@@ -585,6 +653,8 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/api\/admin\/risk\/logs$/, handle: handleRiskLogs },
   { method: 'GET', pattern: /^\/api\/admin\/realnames$/, handle: handleRealnameList },
   { method: 'POST', pattern: new RegExp(`^/api/admin/realnames/${ID}$`), handle: handleRealnameReview },
+  { method: 'GET', pattern: /^\/api\/admin\/payments$/, handle: handlePayments },
+  { method: 'POST', pattern: new RegExp(`^/api/admin/payments/${ID}/retry-refund$`), handle: handlePaymentRetryRefund },
 ];
 
 // 返回 true 表示请求已被管理接口接管。

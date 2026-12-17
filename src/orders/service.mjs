@@ -35,6 +35,7 @@ import { assertTransition, isBreach } from './status.mjs';
 import { mutateStore, newOrderId, readStore } from './store.mjs';
 import { assertOrderId, MAX_ORDER_PROOFS, normalizeOrderImages, validateCreateOrder } from './validation.mjs';
 import { reclaimUploads } from '../uploads/reclaim.mjs';
+import { readStore as readPaymentsStore } from '../payments/store.mjs';
 import {
   DEPOSIT_MIN_CENTS,
   depositEnabled,
@@ -128,12 +129,25 @@ function assertOrderEditable(order, users, userId) {
 // 对外只给"谁缴了多少、现在是什么状态"，paymentId 不给前端——那是内部单号。
 function publicDeposit(slot) {
   if (!slot || typeof slot !== 'object') return null;
+  // v43：业务状态 REFUNDED 只表示「应退」；渠道资金是否到账看对应流水的 refund.status，
+  // 这里只读关联流水补一个只读标记给前端展示（不改变快照本身，也不暴露支付单号）。
+  let refundStatus = null;
+  let refundManual = false;
+  if (slot.paymentId && slot.status === 'REFUNDED') {
+    const payment = readPaymentsStore().payments.find((item) => item.id === slot.paymentId);
+    if (payment && payment.refund) {
+      refundStatus = payment.refund.status || null;
+      refundManual = payment.refund.manual === true;
+    }
+  }
   return {
     amountCents: Number(slot.amountCents) || 0,
     status: typeof slot.status === 'string' ? slot.status : 'UNPAID',
     paidAt: slot.paidAt || null,
     refundedAt: slot.refundedAt || null,
     forfeitedAt: slot.forfeitedAt || null,
+    refundStatus,
+    refundManual,
   };
 }
 

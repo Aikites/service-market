@@ -112,6 +112,16 @@
         ];
 
         const $ = (id) => document.getElementById(id);
+        // v43：REFUNDED 按渠道退款子状态细分（服务端快照附带 refundStatus）。
+        function depositText(deposit) {
+          const status = (deposit && deposit.status) || "UNPAID";
+          if (status !== "REFUNDED") return { UNPAID: "待缴", PAID: "已缴", REFUNDED: "已退回", FORFEITED: "已没收" }[status] || "待缴";
+          const rs = deposit && deposit.refundStatus;
+          if (rs === "PENDING") return "退款处理中";
+          if (rs === "FAILED") return "退款异常";
+          if (rs === "SUCCESS") return "已原路退回";
+          return "已退回";
+        }
 
         // 确认框：页内组件优先，组件未加载时退回原生 confirm，功能不中断。
         function confirmDialog(opts) {
@@ -478,7 +488,7 @@
             + '<span class="tag">时间：' + escapeHtml(timeText(order.scheduledAt)) + '</span>'
             + (order.depositRequired
               ? '<span class="tag">保证金：¥' + ((Number((order.buyerDeposit && order.buyerDeposit.amountCents) || order.depositCents || 1000)) / 100).toFixed(2)
-                + ' · ' + escapeHtml({ UNPAID: "待缴", PAID: "已缴", REFUNDED: "已退回", FORFEITED: "已没收" }[(order.buyerDeposit && order.buyerDeposit.status) || "UNPAID"] || "待缴") + '</span>'
+                + ' · ' + escapeHtml(depositText(order.buyerDeposit)) + '</span>'
               : '')
             + '<span class="tag">接单人：' + escapeHtml(order.providerName || "待接单") + '</span>'
             + creditBadge(order.providerId)

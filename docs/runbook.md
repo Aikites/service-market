@@ -194,7 +194,32 @@ SITE_ORIGIN=http://175.24.207.162:9022
   ```
   退出码：0 正常 / 1 执行失败 / 2 用法错误。`--retry` 会把 `refund` 重置为 `PENDING`（清 `manual`、`attempts`、`queries`、`error`）并用同一 `refund.no` 重推，不会重复退款。
 - **模拟/测试**（仅联调与测试，生产不配即 `sync`）：`PAYMENT_SANDBOX_REFUND_MODE=sync|pending|retry|fatal`（默认 sync 同步成功；pending 受理后等回调/查询；retry 前 `PAYMENT_SANDBOX_RETRY_FAILS` 次可重试失败后成功；fatal 不可重试失败）。
-- **尚未做**：日终对账脚本（`scripts/pay-reconcile.mjs`）与巡检对账项、`refund:failed`/`refund:stuck` 告警属第二步；真实渠道需按 `src/payments/channels/index.mjs` 契约新增适配器。
+- **v43 已补齐**：日终对账（§2.9）、`ops-watch` 的 `refund:failed`/`refund:stuck`/`reconcile:*` 告警、前端退款子状态文案、管理台「支付退款」页签与人工重推、渠道回调契约泛化（`verifyNotify`/`fetchBill`）。
+- **真实渠道仍需**：按 `src/payments/channels/index.mjs` 契约新增 `channels/wechat.mjs` / `channels/alipay.mjs`（`verifyNotify` 验签并转标准事件、`fetchBill` 拉渠道日终账单、退款/查询 API）；商户号、证书与域名 HTTPS 到位前线上保持 `demo`。
+
+### 2.9 日终对账、退款巡检与管理台重推（v43）
+
+
+- **对账口径**：按北京时间自然日 `[00:00, 次日 00:00)`，比较三方——渠道账单行（`channel.fetchBill({date})`，`PAY`/`REFUND`，仅 `SUCCESS`）、本地 `payments.json` 流水与订单 `orders.deposits` 快照。差异分 6 类：`only_channel`（渠道有本地无）、`only_local`（本地已入账/已退款且当日无账单）、`amount_mismatch`、`status_mismatch`（状态或入账日期与对账日不符）、`duplicate_trade`、`snapshot_drift`（订单快照与流水不一致）。
+- **命令**（`~/app` 下先 `. ~/site.env`）：
+  ```bash
+  ~/runtime/node/bin/node scripts/pay-reconcile.mjs                          # 默认北京时间昨天，输出 reports/reconcile/reconcile-<date>.json
+  ~/runtime/node/bin/node scripts/pay-reconcile.mjs --date 2026-12-17 --json  # 指定日期 / 机器可读输出
+  ~/runtime/node/bin/node scripts/pay-reconcile.mjs --fix-snapshots           # 仅修快照漂移（状态/金额/refundedAt/forfeitedAt，要求 paymentId 指向同单）
+  ~/runtime/node/bin/node scripts/pay-reconcile.mjs --provider sandbox --bill-file /tmp/bill.json  # 用账单文件对账（联调/差异复现）
+  ```
+  退出码 0 平账 / 1 有差异 / 2 用法或执行错误；`--out <dir>` 或 `PAYMENT_RECONCILE_DIR` 可改输出目录。`sandbox` 的 `fetchBill` 由本地流水投影（只用于跑通链路与发现快照漂移），**不能替代真实渠道账单**；`demo` 渠道无网关流水，生成 `providers: []` 的空平账报告。`--fix-snapshots` 只动订单快照、不改流水与渠道资金状态。
+- **线上 cron**：每日 02:10 生成前一天的平账报告（先于 03:00 巡检宽限截止）：
+  ```cron
+  10 2 * * * /bin/bash -c '. /home/s24103160129/site.env; cd /home/s24103160129/app && /home/s24103160129/runtime/node/bin/node scripts/pay-reconcile.mjs >> /home/s24103160129/pay-reconcile.log 2>&1'
+  ```
+- **巡检告警（`ops-watch` 新增 3 类）**：
+  - `refund:failed`：`refund.status=FAILED` 且已转人工（`manual=true` 或无 `nextTryAt`），或 `manual=true` 但状态不是 `SUCCESS/PENDING`；需按 §2.8 人工排查重推（管理台「支付退款」页签或 `pay-refunds.mjs --retry`）。
+  - `refund:stuck`：`refund.status=PENDING` 超过 `OPS_REFUND_STUCK_MINUTES`（默认 30）分钟无进展（从 `requestedAt/refundedAt/updatedAt/createdAt` 起算）。
+  - `reconcile:missing` / `reconcile:diff`：应有日期（北京时间昨天；00:00–03:00 宽限为前天）在 `OPS_RECONCILE_DIR`（默认 `reports/reconcile`）缺报告/报告不可解析，或 `ok=false`/`summary.diffs>0`。`OPS_RECONCILE_REQUIRED=0` 可关闭对账检查（仅调试/未接真实渠道时临时使用）。
+- **管理台**：`/admin.html` 新增「支付退款」页签（`GET /api/admin/payments?status&refund&limit&offset`）——按流水状态（ALL/PENDING/PAID/REFUNDED/FORFEITED/EXPIRED）与退款子状态（ALL/PENDING/SUCCESS/FAILED/MANUAL）筛选，显示统计、渠道、退款单号、重试/查询次数与下次时间；非 `SUCCESS` 的退款可点「重推退款」（`POST /api/admin/payments/:id/retry-refund`：重置为 `PENDING` 清 `manual/attempts/queries/error`，用同一 `refund.no` 立即跑一轮退款批处理，前端 `pay.html` 同时显示「退款处理中/退款异常/已原路退回」）。总览接口 `GET /api/admin/overview` 同步返回 `payments` 统计。
+- **演示管理员口令**：`scripts/ensure-demo-admin.mjs` 不再内置口令，只读环境变量 `DEMO_ADMIN_PASSWORD`（≥12 位）；`--reset` 重写 `passwordHash` 并清理该账号会话，`--remove` 删除。口令只写在 `~/site.env` 或临时 `export`，不得写入仓库/文档/脚本。
+- **前端**：订单接口在 `buyerDeposit/providerDeposit` 快照上附带 `refundStatus`/`refundManual`（不暴露 `paymentId`），`order.html`、`my-orders.html`、`pay.html` 据此显示退款进度与转人工提示。
 
 ## 3. 升级流程
 
@@ -263,13 +288,15 @@ cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/ops-watch.mjs --dry-
 #   */10 * * * * /bin/bash -c '. /home/s24103160129/site.env; cd /home/s24103160129/app && OPS_BACKUP_DIR=/home/s24103160129/backups OPS_MIRROR_DIR=/home/s24103160129/backups-mirror OPS_DISK_PATH=/home/s24103160129/app /home/s24103160129/runtime/node/bin/node scripts/ops-watch.mjs >> /home/s24103160129/ops-watch.log 2>&1'
 ```
 
-- 检查项（v39 起共 6 类）：
+- 检查项（v43 起共 8 类）：
   1. `/api/health` 200 且 data ok；
   2. 磁盘占用 ≤ `OPS_DISK_WARN_PCT`（默认 85%）；
   3. 最新备份 ≤ `OPS_BACKUP_MAX_AGE_HOURS`（默认 26h）且通过 backup-check；
-  4. 配置了镜像目录时最新归档必须已镜像；
+  4. 配置了镜像目录时最新归档必须已镜像；配置了 `OPS_OFFSITE_DIR` 时最新归档必须已同步到异地目录；
   5. 任一 JSON 数据文件超过 `OPS_DATA_MAX_MB`（默认 20MB）——达到 `§7` 的迁移评估条件；
-  6. 实名待审超过 `OPS_REVIEW_SLA_HOURS`（默认 24h）或注销冷静期已届满未清理（提醒到管理台处理）。
+  6. 实名待审超过 `OPS_REVIEW_SLA_HOURS`（默认 24h）或注销冷静期已届满未清理（提醒到管理台处理）；
+  7. 渠道退款：`refund:failed`（FAILED 且转人工/无下次重试）与 `refund:stuck`（PENDING 超过 `OPS_REFUND_STUCK_MINUTES`，默认 30 分钟）——见 §2.9；
+  8. 日终对账：应有日期缺报告/报告不可解析（`reconcile:missing`）或报告不平时（`reconcile:diff`）——读 `OPS_RECONCILE_DIR`（默认 `reports/reconcile`），`OPS_RECONCILE_REQUIRED=0` 可关闭。
 - **注意备份目录**：线上备份在 `~/backups`（不是 `~/app/backups`），所以 cron 里必须显式给 `OPS_BACKUP_DIR=~/backups`、`OPS_MIRROR_DIR=~/backups-mirror`、`OPS_DISK_PATH=~/app`，否则巡检会误报「没有归档」或跳过磁盘检查（2026-12-16 上线时踩过，已修正）。
 - 告警邮件发到 `OPS_ALERT_EMAIL`（未配则用 `SMTP_FROM`，即站点自己的 QQ 邮箱），主题带 `[交易站点巡检]`；新异常立即发，持续异常每 360 分钟重发一次（`OPS_ALERT_COOLDOWN_MINUTES`），恢复时发「已恢复」。状态在 `data/.ops-watch-state.json`。未配置 SMTP 时邮件只落 `data/outbox`。
 - **群机器人（v41）**：在 `~/site.env` 增加 `export OPS_ALERT_WEBHOOK_URL="https://..."` 即可与邮件并行推送（`OPS_ALERT_WEBHOOK_TYPE=auto` 按域名自动识别企业微信 `qyapi.weixin.qq.com`、钉钉 `oapi.dingtalk.com`、飞书 `open.feishu.cn`，其余按通用 JSON；也可显式指定 `wecom|dingtalk|feishu|generic`）。企业微信/钉钉返回 `errcode≠0`、飞书返回 `code≠0`、HTTP 非 2xx 或超时都记为失败并在日志提示，但不会阻塞邮件发送。**当前线上未配置群机器人地址**（需要先在群内创建机器人并复制 webhook 地址）。
@@ -322,15 +349,16 @@ cd ~/app
 - 基线在 `~/demo-baseline`（站点目录外），本地基线放在 `demo-baseline/`（已 `.gitignore`，不要提交）。
 - 还原会覆盖 `auth.json`，快照之后新注册的账号会消失；演示账号的已验证状态以基线为准（线上基线是补完邮箱验证后创建的）。
 - 2026-12-18 线上已建立 `~/demo-baseline` 并实际执行过一次还原演练：还原前后 `--check` 一致、健康检查 200，还原前自动备份在 `~/backups`。
-- **固定流程（v41 一键脚本）**：在开发机工作区执行 `bash deploy/demo_prepare.sh`，依次完成：拉取线上最新归档到 `offsite-backups/` 并校验 → 线上 `demo-reset --restore --yes --baseline ~/demo-baseline --backup-dir ~/backups --mirror-dir ~/backups-mirror`（`--mirror-dir` 为 v41 新增，还原前备份同时同步镜像，避免巡检报镜像缺失）→ `--check` 与 `/api/health`、`ops-watch --dry-run`。还原后刷新浏览器即可。
+- **固定流程（v41 一键脚本，v43 起带 `--retime`）**：在开发机工作区执行 `bash deploy/demo_prepare.sh`，依次完成：拉取线上最新归档到 `offsite-backups/` 并校验 → 线上 `demo-reset --restore --yes --retime --baseline ~/demo-baseline --backup-dir ~/backups --mirror-dir ~/backups-mirror` → `--check` 与 `/api/health`、`ops-watch --dry-run`。还原后刷新浏览器即可。
+- **基线续期 `--retime`（v43）**：基线是某一时刻的快照，隔几天再用时 `OPEN` 单（7 天 TTL）与 `PENDING` 流水会被惰性扫单直接关闭，答辩时大厅空着。`--retime` 在还原前把基线 JSON 里**不晚于当前时间**的 ISO 时间戳整体平移（`orders.json`/`payments.json` 以各自最新 `createdAt` 对齐到 20 分钟前，其它文件最新过去时间对齐到 5 分钟前；晚于当前的时间如会话 `expiresAt` 不动），并更新 `baseline.json` 的 `size/sha256/retimedAt/retime`；演示数据相对间隔保留（如订单—支付相隔 1 分钟）。必须与 `--restore --yes` 同用，`--check` 随后应通过。
 
 ## 5. 发布前的闸门
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 83 文件 / 325 项
+npx vitest run                 # 85 文件 / 334 项
 node scripts/e2e-smoke.mjs     # 17 步 API 全链路（自起临时服务）
-node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册→发单→发布保证金→管理台审核→接单→接单保证金；需 npm install 与 npx playwright install chromium）
+node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：25 项（含注册→发单→发布保证金→管理台审核与支付退款页签→接单→接单保证金；需 npm install 与 npx playwright install chromium）
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——
@@ -362,5 +390,6 @@ node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册
 - **图片**：`data/uploads/` 持续增长时，先看 `scripts/uploads-gc.mjs` 预演与孤图回收；单目录超过约 10 万张或磁盘告警频繁时，再考虑按用户/日期分片或对象存储（届时备份脚本需同步支持远端拉取）。
 - **日志**：`~/app.log`、`~/watchdog.log`、`~/backup.log`、`~/ops-watch.log` 由 `scripts/log-rotate.mjs` 每周切割（见 §4.3），单份上限 5MB、保留 3 份；`ops-watch` 会在磁盘 >85% 时告警。
 - **v41 已落地（代码与本地验证）**：沙箱支付网关闭环与验签回调、注册年龄确认 + 第三方实名核验适配器、NAS/rclone/rsync 异地同步脚本与巡检项、群机器人告警、一键演示准备脚本。
-- **v42 第一步已落地（代码与本地验证）**：渠道退款任务（流水 `refund` 子状态、`refund-worker` 进程内定时器 + `scripts/pay-refunds.mjs` 手动/重推、`refund.succeeded/failed` 回调事件、退避重试与转人工、沙箱退款模拟）；线上仍 `PAYMENT_PROVIDER=demo`，无真实资金流。第二步：对账脚本、巡检退款/对账检查、真实渠道适配器。
+- **v42 第一步已落地（代码与本地验证）**：渠道退款任务（流水 `refund` 子状态、`refund-worker` 进程内定时器 + `scripts/pay-refunds.mjs` 手动/重推、`refund.succeeded/failed` 回调事件、退避重试与转人工、沙箱退款模拟）；线上仍 `PAYMENT_PROVIDER=demo`，无真实资金流。
+- **v43 已落地**：日终对账脚本与报告、巡检退款/对账 3 类告警、前端退款子状态文案、管理台支付退款视图/重推、回调契约泛化（`verifyNotify`/`fetchBill`）、演示基线 `--retime`、演示管理员口令去硬编码；线上 `demo` 模式下每日生成空平账报告，真实渠道适配器仍待商户资质。
 - **仍需外部条件才能生效**：真实支付商户号/证书与渠道适配（`docs/payment-gateway-plan.md` §5）、第三方实名供应商账号与合规文本更新、NAS/对象存储目的地与备份 cron 接入、群机器人 webhook 地址、域名与 HTTPS（按毕业作品阶段暂缓）。

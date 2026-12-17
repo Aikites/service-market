@@ -126,6 +126,11 @@ describe('渠道退款任务与回调', () => {
       });
     }
 
+    // v43：订单视图的保证金快照附带渠道退款子状态（业务 REFUNDED + 资金 PENDING）
+    const beforeRun = await (await getJson(server.base, `/api/orders/${order.id}`, buyer.cookie)).json();
+    expect(beforeRun.order.buyerDeposit).toMatchObject({ status: 'REFUNDED', refundStatus: 'PENDING', refundManual: false });
+    expect(beforeRun.order.buyerDeposit.paymentId).toBeUndefined();
+
     const first = await runRefunds({ env: { PAYMENT_SANDBOX_REFUND_MODE: 'sync' } });
     expect(first.attempted).toBe(2);
     expect(first.results.every((item) => item.action === 'refund' && item.state === 'SUCCESS')).toBe(true);
@@ -154,6 +159,10 @@ describe('渠道退款任务与回调', () => {
     expect(summary.payment.status).toBe('REFUNDED');
     expect(summary.payment.refund).toMatchObject({ status: 'SUCCESS', manual: false });
     expect(summary.payment.refund.channelRefundNo).toMatch(/^sbxrf_/);
+
+    // 订单快照视图同步显示已原路退回
+    const afterRun = await (await getJson(server.base, `/api/orders/${order.id}`, buyer.cookie)).json();
+    expect(afterRun.order.buyerDeposit).toMatchObject({ status: 'REFUNDED', refundStatus: 'SUCCESS', refundManual: false });
   });
 
   it('渠道受理 PENDING 后丢回调：到期前不查，到期后主动查询补齐 SUCCESS', async () => {

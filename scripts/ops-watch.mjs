@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/ops-watch.mjs —— 运维巡检与主动告警（v38）。
 //
-// 每 10 分钟由 cron 跑一次（本地手动也行），检查六件事并在异常时发邮件：
+// 每 10 分钟由 cron 跑一次（本地手动也行），检查八件事并在异常时发邮件：
 //   1. 健康检查：GET <base>/api/health 必须 200 且 {"ok":true,"data":"ok"}；
 //   2. 磁盘占用：数据/备份所在分区使用率不超过 OPS_DISK_WARN_PCT（默认 85%）；
 //   3. 最新备份：backups/ 里最新 data-*.tar.gz 距今不超过 OPS_BACKUP_MAX_AGE_HOURS（默认 26h），
@@ -10,7 +10,13 @@
 //   5. 数据体积（v39）：任一 JSON 数据文件超过 OPS_DATA_MAX_MB（默认 20MB）时告警，
 //      这是 docs/runbook.md §7 约定的迁移触发条件之一；
 //   6. 账号 SLA（v39）：实名待审超过 OPS_REVIEW_SLA_HOURS（默认 24h）、注销冷静期已届满
-//      仍未清理的账号数，提醒管理员及时处理（管理台「实名」「用户」两个页签）。
+//      仍未清理的账号数，提醒管理员及时处理（管理台「实名」「用户」两个页签）；
+//   7. 渠道退款（v43）：refund.status=FAILED 且转人工/无下次重试（refund:failed）、
+//      refund.status=PENDING 超过 OPS_REFUND_STUCK_MINUTES（默认 30 分钟，refund:stuck），
+//      用 scripts/pay-refunds.mjs --retry <payId> 重推；
+//   8. 日终对账（v43）：检查 OPS_RECONCILE_DIR（默认 reports/reconcile）里应有日期的 reconcile-<date>.json：
+//      缺失报 reconcile:missing、有差异报 reconcile:diff。应有日期 = 北京时间昨天（00:00–03:00 宽限期内为前天，
+//      等 02:10 的 pay-reconcile 完成）；OPS_RECONCILE_REQUIRED=0 可关闭该检查。
 //
 // 告警降噪：问题集合变化时立刻发；持续异常按 OPS_ALERT_COOLDOWN_MINUTES（默认 360）重发一次；
 // 从异常恢复为正常时发一封「已恢复」。状态记在 OPS_STATE_FILE（默认 data/.ops-watch-state.json）。
@@ -48,6 +54,12 @@ export function opsConfig(overrides = {}) {
     mirrorDir: overrides.mirrorDir || process.env.OPS_MIRROR_DIR || '',
     offsiteDir: overrides.offsiteDir || process.env.OPS_OFFSITE_DIR || '',
     diskPath: overrides.diskPath || process.env.OPS_DISK_PATH || '',
+    reconcileDir: resolve(overrides.reconcileDir || process.env.OPS_RECONCILE_DIR || join(root, 'reports/reconcile')),
+    reconcileRequired:
+      overrides.reconcileRequired !== undefined
+        ? overrides.reconcileRequired !== false
+        : !['0', 'false', 'off', 'no'].includes(String(process.env.OPS_RECONCILE_REQUIRED || '').trim().toLowerCase()),
+    refundStuckMs: positive(overrides.refundStuckMinutes || process.env.OPS_REFUND_STUCK_MINUTES, 30) * 60 * 1000,
     stateFile: resolve(overrides.stateFile || process.env.OPS_STATE_FILE || join(root, 'data/.ops-watch-state.json')),
     maxAgeHours: positive(overrides.maxAgeHours || process.env.OPS_BACKUP_MAX_AGE_HOURS, 26),
     diskWarnPct: positive(overrides.diskWarnPct || process.env.OPS_DISK_WARN_PCT, 85),
@@ -301,6 +313,96 @@ export async function sendWebhook({ url, type = 'auto', subject, text, fetchImpl
   }
 }
 
+// 渠道退款巡检（v43）：转人工的失败退款与长时间未确认的 PENDING 退款。
+function checkRefunds({ paymentsFile, now, stuckMs }) {
+  const issues = [];
+  const data = readJsonFile(paymentsFile);
+  const payments = data && Array.isArray(data.payments) ? data.payments : [];
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  let failed = 0;
+  let stuck = 0;
+  let oldestStuckHours = 0;
+  const samples = [];
+  for (const payment of payments) {
+    const refund = payment && payment.refund;
+    if (!refund || typeof refund !== 'object') continue;
+    const failedNow =
+      (refund.status === 'FAILED' && (refund.manual === true || !refund.nextTryAt)) ||
+      (refund.manual === true && refund.status !== 'SUCCESS' && refund.status !== 'PENDING');
+    if (failedNow) {
+      failed += 1;
+      if (samples.length < 3) samples.push(`${payment.id} ${refund.no || ''} ${String(refund.error || '失败').slice(0, 40)}`);
+      continue;
+    }
+    if (refund.status === 'PENDING') {
+      const since = Date.parse(refund.requestedAt || payment.refundedAt || payment.updatedAt || payment.createdAt || '');
+      if (Number.isFinite(since)) {
+        const ageMs = nowMs - since;
+        if (ageMs > stuckMs) {
+          stuck += 1;
+          oldestStuckHours = Math.max(oldestStuckHours, ageMs / 3600000);
+        }
+      }
+    }
+  }
+  if (failed > 0) {
+    issues.push({
+      code: 'refund',
+      key: 'refund:failed',
+      message: `渠道退款有 ${failed} 笔异常/转人工（如 ${samples.join('；')}），用 scripts/pay-refunds.mjs --retry <payId> 重推，见 docs/runbook.md §2.8`,
+    });
+  }
+  if (stuck > 0) {
+    issues.push({
+      code: 'refund',
+      key: 'refund:stuck',
+      message: `渠道退款有 ${stuck} 笔超过 ${Math.round(stuckMs / 60000)} 分钟仍为 PENDING（最长 ${oldestStuckHours.toFixed(1)}h），检查退款 worker 与渠道回调/查询`,
+    });
+  }
+  return issues;
+}
+
+// 日终对账应有日期（北京时间）：00:00–03:00 宽限期内仍看前天，等 02:10 的 pay-reconcile 生成昨天报告。
+export function reconcileReportDate(now = Date.now()) {
+  const beijing = new Date(now + 8 * 3600 * 1000);
+  const hour = beijing.getUTCHours();
+  const daysBack = hour < 3 ? 2 : 1;
+  return new Date(now + 8 * 3600 * 1000 - daysBack * 24 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function checkReconcile({ reconcileDir, now, required }) {
+  if (!required) return [];
+  const date = reconcileReportDate(now);
+  const file = join(reconcileDir, `reconcile-${date}.json`);
+  if (!existsSync(file)) {
+    return [
+      {
+        code: 'reconcile',
+        key: 'reconcile:missing',
+        message: `缺少 ${date} 的渠道对账报告 ${file}（运行 scripts/pay-reconcile.mjs --date ${date}，见 docs/runbook.md §2.9）`,
+      },
+    ];
+  }
+  const report = readJsonFile(file);
+  if (!report || typeof report !== 'object') {
+    return [{ code: 'reconcile', key: 'reconcile:missing', message: `对账报告 ${file} 无法解析，请重新运行 scripts/pay-reconcile.mjs --date ${date}` }];
+  }
+  const total = Number(report.summary && report.summary.diffs);
+  const diffs = Array.isArray(report.diffs) ? report.diffs : [];
+  if (report.ok === false || (Number.isFinite(total) && total > 0) || diffs.length > 0) {
+    const count = Number.isFinite(total) && total > 0 ? total : diffs.length;
+    const sample = diffs.slice(0, 2).map((item) => `[${item.type}] ${String(item.message || item.key || '').slice(0, 80)}`);
+    return [
+      {
+        code: 'reconcile',
+        key: 'reconcile:diff',
+        message: `${date} 渠道对账有 ${count} 项差异${sample.length ? `（${sample.join('；')}）` : ''}，见 ${file}，先核对再按 docs/runbook.md §2.9 处理`,
+      },
+    ];
+  }
+  return [];
+}
+
 // 汇总所有检查；不写任何文件、不发信，便于测试与 --dry-run。
 export async function evaluateOps(config, { now = Date.now() } = {}) {
   const issues = [];
@@ -320,6 +422,21 @@ export async function evaluateOps(config, { now = Date.now() } = {}) {
   issues.push(...backup.issues);
   issues.push(...checkMirror({ mirrorDir: config.mirrorDir, newest: backup.newest }));
   issues.push(...checkOffsite({ offsiteDir: config.offsiteDir, newest: backup.newest }));
+  const paymentsEntry = sources.find(([name]) => name === 'payments.json');
+  issues.push(
+    ...checkRefunds({
+      paymentsFile: paymentsEntry ? paymentsEntry[1] : '',
+      now,
+      stuckMs: config.refundStuckMs ?? 30 * 60 * 1000,
+    })
+  );
+  issues.push(
+    ...checkReconcile({
+      reconcileDir: config.reconcileDir,
+      now,
+      required: config.reconcileRequired !== false,
+    })
+  );
   return { ok: issues.length === 0, issues, newestArchive: backup.newest };
 }
 
@@ -408,7 +525,7 @@ function parseArgs(argv) {
 async function main() {
   const { hasFlag, option } = parseArgs(process.argv.slice(2));
   if (hasFlag('--help') || hasFlag('-h')) {
-    console.log('用法: node scripts/ops-watch.mjs [--base <url>] [--backup-dir <dir>] [--mirror-dir <dir>] [--offsite-dir <dir>] [--disk-path <path>] [--to <email>] [--webhook-url <url>] [--webhook-type auto|wecom|dingtalk|feishu|generic] [--dry-run] [--json]');
+    console.log('用法: node scripts/ops-watch.mjs [--base <url>] [--backup-dir <dir>] [--mirror-dir <dir>] [--offsite-dir <dir>] [--reconcile-dir <dir>] [--disk-path <path>] [--to <email>] [--webhook-url <url>] [--webhook-type auto|wecom|dingtalk|feishu|generic] [--dry-run] [--json]');
     process.exit(0);
   }
   const dryRun = hasFlag('--dry-run');
@@ -417,6 +534,7 @@ async function main() {
     backupDir: option('--backup-dir', '') || undefined,
     mirrorDir: option('--mirror-dir', '') || undefined,
     offsiteDir: option('--offsite-dir', '') || undefined,
+    reconcileDir: option('--reconcile-dir', '') || undefined,
     diskPath: option('--disk-path', ''),
     to: option('--to', '') || undefined,
     webhookUrl: option('--webhook-url', '') || undefined,
@@ -457,7 +575,7 @@ async function main() {
   if (hasFlag('--json')) {
     console.log(JSON.stringify({ ok: result.ok, issues: result.issues, newestArchive: result.newestArchive, notify: decision.notify, mail, webhook }, null, 2));
   } else if (result.ok) {
-    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份、镜像、异地目录、数据体积与账号 SLA 均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
+    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份、镜像、异地目录、数据体积、账号 SLA、渠道退款与日终对账均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
   } else {
     const notified = [mail, webhook].filter(Boolean).map((item) => item.delivered).join('/');
     console.error(`[ops-watch] FAIL ${new Date(now).toISOString()} ${result.issues.length} 项异常${notified ? `，通知：${notified}` : ''}`);

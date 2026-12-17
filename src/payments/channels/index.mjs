@@ -9,8 +9,16 @@
 //        → { state: 'SUCCESS' | 'PENDING' | 'FAILED', channelRefundNo?, retryable?, error? }
 //   queryRefund({ payment, refundNo, now })       仅 gateway：主动查询退款结果（丢回调补偿）
 //        → 同上
+//   verifyNotify({ headers, rawBody, now })       仅 gateway（v43）：渠道回调验签 + 归一化事件
+//        → { event, notifyHash, ignored, data }
+//          event=payment.paid      data={ paymentId, tradeNo, amountCents, currency, method }
+//          event=refund.succeeded  data={ refundNo, state:'SUCCESS', channelRefundNo?, amountCents, currency }
+//          event=refund.failed     data={ refundNo, state:'FAILED', channelRefundNo?, amountCents, currency, reason?, retryable? }
+//          未知事件 → { event, ignored:true, data:null }
+//   fetchBill({ date })                           仅 gateway（v43）：拉取渠道某日已结算账单行
+//        → [{ type:'PAY'|'REFUND', outTradeNo, refundNo?, channelTradeNo?, channelRefundNo?, amountCents(分), status:'SUCCESS', channelTime, feeCents? }]
 // 以后接微信支付 V3 / 支付宝：新增 channels/wechat.mjs、channels/alipay.mjs 并在 CHANNELS 注册即可，
-// 业务层（service / refund-worker / routes）不感知渠道差异。
+// 业务层（service / refund-worker / routes / reconcile）不感知渠道差异。
 
 import { HttpError } from '../../auth/http.mjs';
 import * as demo from './demo.mjs';

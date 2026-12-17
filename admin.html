@@ -97,6 +97,7 @@
         <button type="button" data-tab="users">用户</button>
         <button type="button" data-tab="threads">帖子</button>
         <button type="button" data-tab="orders">订单</button>
+        <button type="button" data-tab="payments">支付退款</button>
         <button type="button" data-tab="reports">举报<span id="report-badge"></span></button>
         <button type="button" data-tab="risk">风控<span id="risk-badge"></span></button>
         <button type="button" data-tab="realname">实名<span id="realname-badge"></span></button>
@@ -248,6 +249,42 @@
           </div>
           <button class="mini hidden" id="order-more" type="button" style="margin-top:10px">加载更多</button>
           <p class="message" id="orders-message" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <!-- 支付退款（v43） -->
+      <div data-panel="payments" class="hidden">
+        <section class="panel">
+          <h2>保证金与渠道退款</h2>
+          <p class="muted">流水是唯一账本：REFUNDED 表示业务应退，退款列显示渠道资金是否已原路退回；异常/转人工可在操作列按同一退款单号幂等重推。</p>
+          <div class="filters">
+            <select id="payment-status" aria-label="支付流水状态筛选">
+              <option value="ALL">全部流水状态</option>
+              <option value="PENDING">待支付</option>
+              <option value="PAID">已支付</option>
+              <option value="REFUNDED">已退款（业务）</option>
+              <option value="FORFEITED">已没收</option>
+              <option value="EXPIRED">已过期</option>
+            </select>
+            <select id="payment-refund" aria-label="渠道退款状态筛选">
+              <option value="ALL">全部退款状态</option>
+              <option value="PENDING">退款处理中</option>
+              <option value="SUCCESS">已原路退回</option>
+              <option value="FAILED">退款异常</option>
+              <option value="MANUAL">转人工待处理</option>
+            </select>
+            <button class="mini" id="payment-reload" type="button">刷新</button>
+            <span class="muted" id="payment-count"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>流水号</th><th>订单</th><th>用户</th><th>角色</th><th>金额</th><th>状态</th><th>渠道/方式</th><th>退款</th><th>更新时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="payment-rows"></tbody>
+            </table>
+          </div>
+          <p class="message" id="payments-message" role="status" aria-live="polite"></p>
         </section>
       </div>
 
@@ -1428,6 +1465,90 @@
           }
         }
 
+        const PAY_TEXT = { PENDING: "待支付", PAID: "已支付", REFUNDED: "已退款（业务）", FORFEITED: "已没收", EXPIRED: "已过期" };
+        const REFUND_TEXT = { PENDING: "退款处理中", SUCCESS: "已原路退回", FAILED: "退款异常" };
+
+        async function loadPayments() {
+          setMessage($("payments-message"), "读取中…", "");
+          try {
+            const status = $("payment-status").value;
+            const refund = $("payment-refund").value;
+            const data = await api("/api/admin/payments?status=" + encodeURIComponent(status) + "&refund=" + encodeURIComponent(refund) + "&limit=200");
+            renderPayments(Array.isArray(data.items) ? data.items : [], data.stats || {});
+            setMessage($("payments-message"), "", "");
+          } catch (error) {
+            setMessage($("payments-message"), error.message, "error");
+          }
+        }
+
+        function refundCellText(item) {
+          if (!item.refund) return "—";
+          const text = REFUND_TEXT[item.refund.status] || item.refund.status;
+          return text + (item.refund.manual ? "（转人工）" : "") + (item.refund.attempts ? " · 试" + item.refund.attempts + "次" : "");
+        }
+
+        function renderPayments(items, stats) {
+          const tbody = $("payment-rows");
+          tbody.textContent = "";
+          $("payment-count").textContent = "共 " + items.length + " 条" + (stats.refundFailed || stats.refundManual
+            ? "（异常 " + (stats.refundFailed || 0) + " / 转人工 " + (stats.refundManual || 0) + "）"
+            : "");
+          if (!items.length) {
+            tbody.appendChild(emptyRow(10, "当前筛选下没有支付流水"));
+            return;
+          }
+          for (const item of items) {
+            const tr = document.createElement("tr");
+            tr.appendChild(cell(item.id));
+            tr.appendChild(cell(item.orderTitle || item.orderId || "—"));
+            tr.appendChild(cell(item.userName || item.userId || "—"));
+            tr.appendChild(cell(item.role === "PROVIDER" ? "接单方" : "发单方"));
+            tr.appendChild(cell("¥" + (Number(item.amountCents || 0) / 100).toFixed(2)));
+            tr.appendChild(tagCell(PAY_TEXT[item.status] || item.status, "status", item.status));
+            tr.appendChild(cell((item.provider || "demo") + (item.method ? " / " + item.method : "")));
+            tr.appendChild(cell(refundCellText(item)));
+            tr.appendChild(cell(formatDate(item.updatedAt || item.createdAt)));
+            const op = document.createElement("td");
+            if (item.refund && item.refund.status !== "SUCCESS") {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.className = "mini";
+              button.textContent = "重推退款";
+              button.addEventListener("click", () => retryPaymentRefund(item));
+              op.appendChild(button);
+            } else {
+              op.textContent = "—";
+            }
+            tr.appendChild(op);
+            tbody.appendChild(tr);
+          }
+        }
+
+        async function retryPaymentRefund(item) {
+          const ok = await askConfirm({
+            title: "重推退款",
+            description: "将重置退款任务并用同一退款单号重推流水 " + item.id + "（幂等，不会重复退款）。确认继续？",
+            confirmText: "重推",
+            danger: true,
+          });
+          if (!ok) return;
+          setMessage($("payments-message"), "重推中…", "");
+          try {
+            const data = await api("/api/admin/payments/" + encodeURIComponent(item.id) + "/retry-refund", {
+              method: "POST",
+              headers: { "content-type": "application/json", accept: "application/json" },
+              body: JSON.stringify({}),
+            });
+            const payment = data.payment || {};
+            const refund = payment.refund || {};
+            setMessage($("payments-message"), "已重推：" + (REFUND_TEXT[refund.status] || refund.status || "已提交"), "ok");
+            loadPayments();
+            loadOverview();
+          } catch (error) {
+            setMessage($("payments-message"), error.message, "error");
+          }
+        }
+
         function switchTab(name) {
           for (const button of document.querySelectorAll("#tabs button")) {
             button.classList.toggle("active", button.dataset.tab === name);
@@ -1438,6 +1559,7 @@
           if (name === "users" && allUsers.length === 0) loadUsers();
           if (name === "threads") loadThreads();
           if (name === "orders") loadOrders();
+          if (name === "payments") loadPayments();
           if (name === "reports") loadReports();
           if (name === "risk") loadRiskPanel();
           if (name === "realname") loadRealnames();
@@ -1460,6 +1582,9 @@
         $("order-status").addEventListener("change", loadOrders);
         $("order-reload").addEventListener("click", loadOrders);
         $("order-more").addEventListener("click", () => loadOrders(true));
+        $("payment-status").addEventListener("change", loadPayments);
+        $("payment-refund").addEventListener("change", loadPayments);
+        $("payment-reload").addEventListener("click", loadPayments);
         $("risk-flag-more").addEventListener("click", () => loadMoreFlags());
         $("report-status").addEventListener("change", loadReports);
         $("report-reload").addEventListener("click", loadReports);
