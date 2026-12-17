@@ -121,6 +121,9 @@ describe('ops-watch 检查项', () => {
 
     const mirror = await evaluateOps(config({ mirrorDir: join(work, 'mirror-empty') }));
     expect(mirror.issues.map((item) => item.code)).toContain('mirror');
+
+    const offsite = await evaluateOps(config({ offsiteDir: join(work, 'offsite-empty') }));
+    expect(offsite.issues.map((item) => item.key)).toContain('offsite:missing');
   });
 
   it('数据文件超阈值、实名待审超 SLA、注销到期未清理都能报出来', async () => {

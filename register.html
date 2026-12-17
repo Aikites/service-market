@@ -79,6 +79,10 @@
           </label>
           <p class="hint">8–72 位，不能是纯数字或常见弱口令。</p>
           <label class="agree">
+            <input id="age" name="age" type="checkbox" required />
+            <span>我确认已年满 18 周岁（实名认证时还会按证件出生日期校验，未满 18 周岁不能发单或接单）。</span>
+          </label>
+          <label class="agree">
             <input id="agree" name="agree" type="checkbox" required />
             <span>我已阅读并同意 <a href="/terms" target="_blank" rel="noopener">《用户协议》</a> 和 <a href="/privacy" target="_blank" rel="noopener">《隐私政策》</a>，并同意按其中说明处理我的信息。</span>
           </label>
@@ -96,6 +100,7 @@
         const message = document.getElementById("message");
         const submit = document.getElementById("submit");
         const agree = document.getElementById("agree");
+        const age = document.getElementById("age");
 
         function setMessage(text, kind) {
           message.textContent = text;
@@ -104,14 +109,19 @@
 
         // 未勾选同意时按钮一直禁用：避免先填完再被服务端 400 打回。
         function syncAgree() {
-          submit.disabled = !agree.checked;
+          submit.disabled = !agree.checked || !age.checked;
         }
         agree.addEventListener("change", syncAgree);
+        age.addEventListener("change", syncAgree);
         syncAgree();
 
         form.addEventListener("submit", async function (event) {
           event.preventDefault();
           setMessage("", "");
+          if (!age.checked) {
+            setMessage("请先确认已年满 18 周岁", "error");
+            return;
+          }
           if (!agree.checked) {
             setMessage("请先阅读并同意《用户协议》和《隐私政策》", "error");
             return;
@@ -126,6 +136,7 @@
                 email: document.getElementById("email").value.trim(),
                 password: document.getElementById("password").value,
                 acceptTerms: true,
+                ageConfirmed: true,
               }),
             });
             const payload = await response.json().catch(function () {

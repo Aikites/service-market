@@ -159,3 +159,9 @@ sm_session=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800
 3. 删除 `data/`（会一并删除用户与会话）。
 
 T-001 的 `/api/bids`、`/api/bid-result`、`/api/budget` 由 `server.js` 直接鉴权：匿名 401、非管理员 403，回滚时需连同这段判断一起还原。
+
+## v41 补充：年龄确认与第三方实名核验
+
+- 注册接口要求 `acceptTerms=true` 且 `ageConfirmed=true`，否则 400；落库 `ageConfirmed/ageConfirmedAt/ageConfirmedIp`。
+- 实名提交按身份证出生日期计算年龄，未满 18 周岁 400；未实名不能发单/接单，形成兜底。
+- `REALNAME_PROVIDER=manual`（默认）只做本地校验 + 人工审核；`http` 时把 `{name, idNumber, userId}` 发给 `REALNAME_PROVIDER_URL`（Bearer + HMAC 签名），返回 `verified=true` 才落 PENDING（记录 `provider/providerRequestId/providerCheckedAt`），未通过 422，超时/5xx 503 失败关闭；证件号不落盘。协议细节见 `docs/runbook.md` §2.7。

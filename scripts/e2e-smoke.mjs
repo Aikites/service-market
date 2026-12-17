@@ -117,14 +117,14 @@ async function main() {
     // 1. 注册两个账号
     const buyerReg = await call('/api/auth/register', {
       method: 'POST',
-      body: { name: '冒烟买家', email: `e2e-buyer-${stamp}@example.com`, password: PASSWORD, acceptTerms: true },
+      body: { name: '冒烟买家', email: `e2e-buyer-${stamp}@example.com`, password: PASSWORD, acceptTerms: true, ageConfirmed: true },
     });
     check('注册买家', buyerReg.status === 201 && buyerReg.payload.user && buyerReg.cookie, `HTTP ${buyerReg.status} ${JSON.stringify(buyerReg.payload).slice(0, 160)}`);
     const buyer = { id: buyerReg.payload.user.id, cookie: buyerReg.cookie };
 
     const providerReg = await call('/api/auth/register', {
       method: 'POST',
-      body: { name: '冒烟接单方', email: `e2e-provider-${stamp}@example.com`, password: PASSWORD, acceptTerms: true },
+      body: { name: '冒烟接单方', email: `e2e-provider-${stamp}@example.com`, password: PASSWORD, acceptTerms: true, ageConfirmed: true },
     });
     check('注册接单方', providerReg.status === 201 && providerReg.payload.user && providerReg.cookie, `HTTP ${providerReg.status} ${JSON.stringify(providerReg.payload).slice(0, 160)}`);
     const provider = { id: providerReg.payload.user.id, cookie: providerReg.cookie };

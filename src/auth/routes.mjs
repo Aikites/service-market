@@ -209,6 +209,11 @@ async function handleRegister(req, res) {
   if (body.acceptTerms !== true) {
     return sendError(res, 400, '请先阅读并同意《用户协议》和《隐私政策》');
   }
+  // 未成年人门槛（v41）：注册必须显式确认已满 18 周岁并留痕；实名提交还会按证件出生日期再校验一次，
+  // 即使自报确认不实，未满 18 周岁也无法通过实名，从而不能发单/接单。
+  if (body.ageConfirmed !== true) {
+    return sendError(res, 400, '请确认已年满 18 周岁');
+  }
   const legal = currentLegalVersions();
 
   // 首次注册时兜底引导管理员（幂等；未配置环境变量时直接返回 null）。
@@ -249,6 +254,10 @@ async function handleRegister(req, res) {
         privacyVersion: legal.privacyVersion,
         termsAcceptedAt: now,
         termsAcceptedIp: ip || null,
+        // 年龄确认留痕：自报声明 + 时间 + IP；真实年龄上限由实名证件出生日期兜底。
+        ageConfirmed: true,
+        ageConfirmedAt: now,
+        ageConfirmedIp: ip || null,
       };
       data.users.push(user);
       return user;

@@ -9,7 +9,8 @@
 // 一条记录 = 一次保证金缴纳：谁（userId）、为哪一单（orderId）、什么角色（BUYER/PROVIDER）、
 // 多少钱（amountCents）、当前状态（PENDING/PAID/REFUNDED/FORFEITED/EXPIRED）。
 // 状态机只允许：PENDING -> PAID -> REFUNDED / FORFEITED，PENDING -> EXPIRED。
-// 演示环境没有真实支付网关，PAID 由「支付完成」按钮写入，method 记为 DEMO。
+// 默认 demo 渠道 PAID 由「支付完成」按钮写入；v41 起支持 sandbox 渠道，PAID 由验签回调写入。
+// provider/gatewayTradeNo/checkoutUrl/notifyHash/refundNo 为网关预留字段，老流水缺省按 demo 处理。
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -17,6 +18,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DataError } from '../storage/data-error.mjs';
 import { forget, readCached } from '../storage/read-cache.mjs';
+import { PAYMENT_PROVIDERS } from './gateway.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/payments.json';
@@ -55,6 +57,7 @@ function normalizePayment(raw) {
   if (!role || !status) return null;
   const amountCents = Number(raw.amountCents);
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return null;
+  const provider = PAYMENT_PROVIDERS.includes(raw.provider) ? raw.provider : 'demo';
   return {
     id: raw.id,
     orderId: raw.orderId,
@@ -62,6 +65,11 @@ function normalizePayment(raw) {
     role,
     amountCents,
     status,
+    provider,
+    gatewayTradeNo: typeof raw.gatewayTradeNo === 'string' && raw.gatewayTradeNo ? raw.gatewayTradeNo : null,
+    checkoutUrl: typeof raw.checkoutUrl === 'string' && raw.checkoutUrl ? raw.checkoutUrl : null,
+    notifyHash: typeof raw.notifyHash === 'string' && raw.notifyHash ? raw.notifyHash : null,
+    refundNo: typeof raw.refundNo === 'string' && raw.refundNo ? raw.refundNo : null,
     method: typeof raw.method === 'string' ? raw.method : null,
     createdAt: timeText(raw.createdAt) || new Date(0).toISOString(),
     updatedAt: timeText(raw.updatedAt) || null,

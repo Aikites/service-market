@@ -7,8 +7,8 @@
 // 用法：
 //   node scripts/demo-reset.mjs --snapshot --baseline demo-baseline
 //       把当前数据（13+1 份业务 JSON + uploads/ 图片）存成基线（已存在需加 --force 刷新）。
-//   node scripts/demo-reset.mjs --restore --baseline ~/demo-baseline [--backup-dir ~/backups]
-//       预览将还原哪些文件；加 --yes 才写入，写入前会先调用 backup.mjs 打包当前数据。
+//   node scripts/demo-reset.mjs --restore --baseline ~/demo-baseline [--backup-dir ~/backups] [--mirror-dir ~/backups-mirror]
+//       预览将还原哪些文件；加 --yes 才写入，写入前会先调用 backup.mjs 打包当前数据（可同时镜像）。
 //   node scripts/demo-reset.mjs --check --baseline ~/demo-baseline
 //       逐份比对 sha256，确认当前数据是否与基线一致（还原后自检用）。
 //
@@ -64,6 +64,7 @@ function parseArgs(argv) {
   const dataDirRaw = option('--data-dir', '');
   const baselineRaw = option('--baseline', process.env.DEMO_BASELINE_DIR || join(ROOT, 'demo-baseline'));
   const backupRaw = option('--backup-dir', resolve(process.cwd(), 'backups'));
+  const mirrorRaw = option('--mirror-dir', '');
   return {
     snapshot: hasFlag('--snapshot'),
     restore: hasFlag('--restore'),
@@ -74,6 +75,7 @@ function parseArgs(argv) {
     dataDir: dataDirRaw ? resolve(process.cwd(), dataDirRaw) : null,
     baseline: resolve(process.cwd(), baselineRaw),
     backupDir: resolve(process.cwd(), backupRaw),
+    mirrorDir: mirrorRaw ? resolve(process.cwd(), mirrorRaw) : null,
   };
 }
 
@@ -188,11 +190,9 @@ function backupCurrent(args) {
   const current = dataSources().filter(([, file]) => existsSync(file));
   if (!current.length) return null;
   mkdirSync(args.backupDir, { recursive: true });
-  const result = spawnSync(
-    process.execPath,
-    [join(ROOT, 'scripts', 'backup.mjs'), '--out', args.backupDir, '--keep', '0'],
-    { cwd: ROOT, env: process.env, encoding: 'utf8' }
-  );
+  const backupArgs = [join(ROOT, 'scripts', 'backup.mjs'), '--out', args.backupDir, '--keep', '0'];
+  if (args.mirrorDir) backupArgs.push('--mirror', args.mirrorDir);
+  const result = spawnSync(process.execPath, backupArgs, { cwd: ROOT, env: process.env, encoding: 'utf8' });
   if (result.status !== 0) {
     throw new Error(`还原前备份失败，已中止：${(result.stderr || result.stdout || '').slice(-400)}`);
   }
@@ -275,7 +275,7 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help || (!args.snapshot && !args.restore && !args.check)) {
     console.log(
-      '用法: node scripts/demo-reset.mjs --snapshot|--restore|--check [--baseline <dir>] [--data-dir <dir>] [--backup-dir <dir>] [--yes] [--force]'
+      '用法: node scripts/demo-reset.mjs --snapshot|--restore|--check [--baseline <dir>] [--data-dir <dir>] [--backup-dir <dir>] [--mirror-dir <dir>] [--yes] [--force]'
     );
     if (args.help) return;
     process.exitCode = 2;

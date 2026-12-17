@@ -121,6 +121,8 @@
         const dateText = (value) => (value ? new Date(value).toLocaleString("zh-CN") : "—");
         const roleText = () => (role === "PROVIDER" ? "接单保证金" : "发布保证金");
         const nextUrl = () => "/pay?order=" + encodeURIComponent(orderId) + "&role=" + encodeURIComponent(role);
+        const isSandbox = () => Boolean(summary && (summary.provider === "sandbox" || (summary.payment && summary.payment.provider === "sandbox")));
+        const methodLabel = (id) => (id === "WECHAT" ? "微信支付" : id === "ALIPAY" ? "支付宝" : id === "CARD" ? "银行卡" : id === "DEMO" ? "演示支付" : id || "—");
 
         function setMessage(text, kind) {
           $("message").textContent = text || "";
@@ -181,9 +183,11 @@
             + '<div class="line"><span>手续费</span><span>¥0.00</span></div>'
             + '<div class="line total"><span>合计</span><strong>' + price(amountCents) + "</strong></div>"
             + "</div>"
-            + '<div class="notice">点击「支付完成」后，系统将确认本次保证金缴纳并按订单规则冻结。</div>'
+            + (isSandbox()
+              ? '<div class="notice info">当前为沙箱网关：点击下方按钮模拟收银台支付，服务端会按回调验签、金额核对与幂等流程入账（不产生真实扣款）。</div>'
+              : '<div class="notice">点击「支付完成」后，系统将确认本次保证金缴纳并按订单规则冻结。</div>')
             + '<div style="display:grid;gap:8px;margin-top:14px">'
-            + '<button class="button primary block" id="pay" type="button">支付完成</button>'
+            + '<button class="button primary block" id="pay" type="button">' + (isSandbox() ? "沙箱网关支付（模拟）" : "支付完成") + '</button>'
             + '<button class="button block" id="later" type="button">稍后支付，返回订单</button>'
             + "</div>"
             + '<p class="hint" style="margin:10px 0 0">支付即表示同意<a href="/terms">《服务条款》</a>中的保证金规则。</p>';
@@ -267,8 +271,12 @@
               return;
             }
             const payment = created.payload.payment;
-            setMessage("正在支付…");
-            const paid = await api("/api/payments/" + encodeURIComponent(payment.id) + "/confirm", {
+            const sandbox = payment.provider === "sandbox";
+            setMessage(sandbox ? "正在通过沙箱网关支付…" : "正在支付…");
+            const endpoint = sandbox
+              ? "/api/payments/" + encodeURIComponent(payment.id) + "/sandbox/pay"
+              : "/api/payments/" + encodeURIComponent(payment.id) + "/confirm";
+            const paid = await api(endpoint, {
               method: "POST",
               headers: { "content-type": "application/json", accept: "application/json" },
               body: JSON.stringify({ method }),

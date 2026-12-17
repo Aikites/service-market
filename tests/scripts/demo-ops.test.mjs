@@ -100,6 +100,7 @@ describe('演示基线快照与还原', () => {
     expect(preview.stdout).toContain('未加 --yes');
     expect(readJson(join(dataDir, 'orders.json')).orders).toHaveLength(0);
 
+    const backupsMirror = join(work, 'backups-mirror');
     const restored = runScript('demo-reset.mjs', [
       '--restore',
       '--yes',
@@ -109,12 +110,15 @@ describe('演示基线快照与还原', () => {
       baseline,
       '--backup-dir',
       backups,
+      '--mirror-dir',
+      backupsMirror,
     ]);
     expect(restored.status, restored.stderr).toBe(0);
     expect(readJson(join(dataDir, 'orders.json')).orders[0].id).toBe('o1');
     expect(readFileSync(join(dataDir, 'uploads', 'a.png'), 'utf8')).toBe('baseline-image');
     // 还原前备份存在（tar 归档）
     expect(readdirSync(backups).some((name) => /^data-\d{8}-\d{6}\.tar\.gz$/.test(name))).toBe(true);
+    expect(readdirSync(backupsMirror).some((name) => /^data-\d{8}-\d{6}\.tar\.gz$/.test(name))).toBe(true);
 
     const clean = runScript('demo-reset.mjs', ['--check', '--data-dir', dataDir, '--baseline', baseline]);
     expect(clean.status, clean.stdout + clean.stderr).toBe(0);

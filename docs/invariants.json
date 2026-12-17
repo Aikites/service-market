@@ -23,7 +23,10 @@
         "task_path": "budget.max_cost_cny",
         "severity": "fail"
       },
-      "enforced_by": ["scripts/review-bids.mjs:G3", "scripts/verify.mjs:invariant"],
+      "enforced_by": [
+        "scripts/review-bids.mjs:G3",
+        "scripts/verify.mjs:invariant"
+      ],
       "on_violation": "failed"
     },
     {
@@ -31,17 +34,20 @@
       "title": "单日预算上限",
       "desc": "单日全部任务合计花费不能超过 policy.json daily_limit",
       "rule": "state.global.budget.daily_spent_cny + Σ(当日中标报价) <= policy.budget.daily.max_cost_cny",
-      "assumption": "只计实际花费（已花 + 中标价）。全体投标报价之和是『敞口』而非花费，超限仅告警（exposure_warn）；若确要按报价合计卡，把 check.amount_from 改成 all_quotes。",
+      "assumption": "只计实际花费（已花 + 中标价）。全体投标报价之和是「敞口」而非花费；v41 起固定夹具的敞口长期高于单日上限（属已知非违规），不再在 verify 中重复告警，敞口字段仍保留在评审报告里。若确要按报价合计卡，把 check.amount_from 改成 all_quotes。",
       "check": {
         "kind": "daily_budget",
         "amount_from": "winner",
         "policy_path": "budget.daily.max_cost_cny",
         "state_path": "global.budget.daily_spent_cny",
         "report": "reports/{task_id}/bid-result.json",
-        "exposure_warn": true,
+        "exposure_warn": false,
         "severity": "fail"
       },
-      "enforced_by": ["scripts/review-bids.mjs:G4", "scripts/verify.mjs:invariant"],
+      "enforced_by": [
+        "scripts/review-bids.mjs:G4",
+        "scripts/verify.mjs:invariant"
+      ],
       "on_violation": "failed"
     },
     {
@@ -62,9 +68,11 @@
         "max": 1,
         "severity": "fail"
       },
-      "enforced_by": ["scripts/review-bids.mjs:scoreBids", "scripts/verify.mjs:invariant"],
+      "enforced_by": [
+        "scripts/review-bids.mjs:scoreBids",
+        "scripts/verify.mjs:invariant"
+      ],
       "on_violation": "failed"
     }
   ]
 }
-

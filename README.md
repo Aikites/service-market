@@ -1,6 +1,6 @@
 # 发单广场 · 论坛 · 打车式抢单
 
-一个基于 Node.js 的校园/社区服务平台：论坛交流、一口价发单、服务商先到先得接单、订单状态流转、保证金支付（站内演示流程）、评价信用、私信、收藏与粉丝动态、图片上传和管理员后台。
+一个基于 Node.js 的校园/社区服务平台：论坛交流、一口价发单、服务商先到先得接单、订单状态流转、保证金支付（默认站内演示流程，v41 起支持沙箱网关回调闭环）、评价信用、私信、收藏与粉丝动态、图片上传和管理员后台。
 
 > 本文是现行版本的快速上手说明。**最权威的功能与接口口径见 [`docs/功能开发说明书.md`](./功能开发说明书.md)**，运维见 [`docs/runbook.md`](./docs/runbook.md)，历次检查与修复记录见 `docs/audit/`。
 
@@ -39,7 +39,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `/hall` | 发单广场（主订单大厅：分类、关键词、排序、状态筛选） |
 | `/orders/new` | 发布订单（需实名，缴纳发布保证金后进大厅） |
 | `/orders/:id` | 订单详情、接单/开始/完成/取消、凭证、评价、转发 |
-| `/pay?order=<id>&role=BUYER\|PROVIDER` | 保证金支付页（选金额与支付方式，站内演示流程） |
+| `/pay?order=<id>&role=BUYER\|PROVIDER` | 保证金支付页（选金额与支付方式；demo 为站内演示，sandbox 为沙箱网关模拟） |
 | `/my-orders` | 我的发单 / 我接的单 |
 | `/favorites` | 我的收藏（帖子 / 订单） |
 | `/forum` | 论坛板块、帖子列表、搜索（`?q=`） |
@@ -51,7 +51,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `/u/:id` | 公开个人主页（封面、签名、帖子/评价/粉丝/关注、收藏） |
 | `/profile` | 登录后跳到自己的 `/u/<id>`，含装扮与账号安全入口 |
 | `/admin.html` | 管理员后台，仅 ADMIN（总览、用户、实名审核、帖子、订单、举报、注销清理） |
-| `/login`、`/register` | 登录注册（注册需勾选同意协议） |
+| `/login`、`/register` | 登录注册（注册需勾选同意协议并确认年满 18 周岁） |
 | `/verify-email`、`/forgot-password`、`/reset-password` | 邮箱验证与找回密码 |
 | `/terms`、`/privacy` | 用户协议、隐私政策（当前 v1.1） |
 
@@ -68,28 +68,30 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 首次启动引导管理员；不要提交真实值 |
 | `REALNAME_REQUIRED` | 是否强制实名后才能发单/接单，默认 `1`；测试与临时环境可设 `0` |
 | `REALNAME_SALT` | 身份证号指纹的 HMAC 盐；换盐会让已存指纹全部失效 |
+| `REALNAME_PROVIDER` | `manual`（默认，本地校验+人工审核）或 `http`（第三方核验网关，配 `REALNAME_PROVIDER_URL/TOKEN/TIMEOUT_MS`；失败关闭，见 `docs/runbook.md` §2.7） |
 | `EMAIL_VERIFY_REQUIRED` | `1` 时发单/接单要求邮箱已验证（线上 2026-12-18 起开启，演示账号已标记验证；本地默认关闭，见 `docs/runbook.md` §2.6） |
 | `DEPOSIT_REQUIRED` | 是否启用保证金，默认 `1`；`0` 时发单直接进大厅（仅老测试使用） |
 | `DEPOSIT_MIN_CENTS` | 保证金下限，默认 `1000`（¥10） |
+| `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | `demo`（默认，站内确认）或 `sandbox`（沙箱网关：下单→HMAC 回调验签→幂等入账；密钥必须显式配置） |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 验证邮件与找回密码的唯一通道；不配则只落 `data/outbox`，用户收不到信 |
 | `AUTH_DATA_FILE`、`FORUM_DATA_FILE`、`ORDERS_DATA_FILE`、`MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`、`REPORTS_DATA_FILE`、`RISK_DATA_FILE`、`NOTIFICATIONS_DATA_FILE`、`SOCIAL_DATA_FILE`、`PROFILES_DATA_FILE`、`SHARES_DATA_FILE`、`PAYMENTS_DATA_FILE`、`FAVORITES_DATA_FILE` | 13 份业务数据文件的路径覆盖，默认 `data/<name>.json` |
 | `UPLOAD_DIR` / `UPLOAD_INDEX_FILE` | 图片目录（默认 `data/uploads`）与上传配额账本（默认 `data/uploads.json`） |
 | `UPLOAD_MAX_BYTES` / `UPLOAD_USER_QUOTA_BYTES` / `UPLOAD_USER_MAX_FILES` | 单张上限、每用户字节/张数配额 |
 | `ORDER_OPEN_TTL_HOURS` / `ORDER_CLAIM_TTL_HOURS` / `ORDER_DEPOSIT_TTL_HOURS` / `ORDER_SWEEP_INTERVAL_MS` | 订单超时与惰性扫单 |
 | `RISK_*` | 风控阈值（在途上限、发单/接单/取消次数、处罚时长、申诉次数等），语义见 `docs/risk-control.md` |
-| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_DATA_MAX_MB`、`OPS_REVIEW_SLA_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3；v39 增加数据体积与审核/注销 SLA 检查） |
+| `OPS_BASE_URL`、`OPS_BACKUP_DIR`、`OPS_MIRROR_DIR`、`OPS_OFFSITE_DIR`、`OPS_DISK_PATH`、`OPS_DISK_WARN_PCT`、`OPS_BACKUP_MAX_AGE_HOURS`、`OPS_DATA_MAX_MB`、`OPS_REVIEW_SLA_HOURS`、`OPS_ALERT_EMAIL`、`OPS_ALERT_WEBHOOK_URL`、`OPS_ALERT_WEBHOOK_TYPE`、`OPS_ALERT_COOLDOWN_MINUTES`、`OPS_STATE_FILE` | 运维巡检与告警（`scripts/ops-watch.mjs`，见 `docs/runbook.md` §4.3；v41 增加异地目录与群机器人 webhook） |
 
 如果 `data/auth.json` 还没有用户，设置 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 后启动，系统会创建一个 ADMIN。
 
 ## 功能
 
-- 认证：注册/登录/登出、scrypt 密码哈希、服务端会话（只存哈希）、USER/ADMIN、邮箱验证、找回密码、注销申请（30 天冷静期 + 后台/脚本匿名化清理）
-- 实名：提交姓名 + 身份证号（格式与校验位验证、HMAC 指纹），管理员审核；支持撤回（有未结束订单/违约冻结单时拒绝）
+- 认证：注册/登录/登出、scrypt 密码哈希、服务端会话（只存哈希）、USER/ADMIN、邮箱验证、找回密码、注销申请（30 天冷静期 + 后台/脚本匿名化清理）；注册须确认年满 18 周岁并留痕（v41）
+- 实名：提交姓名 + 身份证号（格式/校验位/出生日期与年满 18 周岁校验、HMAC 指纹、不落证件号），管理员审核；支持撤回（有未结束订单/违约冻结单时拒绝）；v41 可按 `REALNAME_PROVIDER=http` 接第三方核验网关（失败关闭，核验通过仍进入人工审核）
 - 协议与隐私：v1.1（2026-12-16 生效），注册须勾选同意，记录版本、时间与 IP
 - 论坛：板块、帖子、回复、点赞、编辑窗口、作者软删除、关键词搜索、收藏、转发计数
 - 发单广场：分类、关键词搜索、排序、预算、地点、期望时间；发单方编辑、取消、删除
 - 抢单：一口价、先到先得、并发只有一个成功；`PENDING_DEPOSIT → OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
-- 保证金（v32 起，站内演示支付）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算
+- 保证金（v32 起；v41 增加沙箱网关）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算；`PAYMENT_PROVIDER=sandbox` 走「下单→HMAC 回调验签→金额/币种/交易号核对→幂等入账→通知单号」，`demo` 仍为站内演示确认
 - 评价与信用：完成订单后双方各评一次，评分 1–5，信用分/等级
 - 私信与治理：会话、未读数、用户搜索、发消息、拉黑、举报；后台可处理举报与封禁（封禁时自动结算其保证金）
 - 个人主页与社交：封面/头像/主题/签名装扮、关注与粉丝、动态流、通知中心
@@ -122,6 +124,7 @@ npm run backup -- --dry-run         # 只列出将打包的文件
 npm run backup -- --mirror /mnt/bk2          # 成功后复制一份到镜像目录（另一块盘/NAS）
 node scripts/backup-check.mjs --dir backups  # 回读归档：manifest/sha256 校验 + 现存数据文件无遗漏
 node scripts/restore-drill.mjs --dir backups # 恢复演练：解到临时目录 + 健康检查 + 保证金对账，不碰 data/
+node scripts/offsite-sync.mjs --from backups --to /mnt/nas/backup --keep 14  # 异地/NAS 同步（也支持 rclone: / rsync:）
 ```
 
 恢复步骤：
@@ -139,7 +142,7 @@ bash deploy/pull_offsite.sh
 ## 测试
 
 ```bash
-npx vitest run                 # 77 个文件 / 306 个用例
+npx vitest run                 # 81 个文件 / 319 个用例
 node scripts/site-check.mjs    # 27 项站点自检
 node scripts/e2e-smoke.mjs     # 17 步 API 端到端（注册→实名→发单→保证金→接单→开始→完成）
 node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（24 项：匿名/窄屏/注册/发单/保证金/管理台审核/接单；需 npm install 与 npx playwright install chromium）
@@ -147,15 +150,16 @@ node scripts/verify.mjs        # 10 个阶段，0 违规才算过
 npx eslint . && npx tsc --noEmit
 ```
 
-测试覆盖认证、实名、协议同意、论坛、订单与抢单、保证金支付/退款/没收、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、演示邮箱标记与演示基线还原。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
+测试覆盖认证、实名与第三方核验适配器、年龄确认、协议同意、论坛、订单与抢单、保证金支付/退款/没收、沙箱网关回调验签与幂等、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、异地同步、群机器人告警、演示邮箱标记与演示基线还原。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
 
 ## 演示前准备
 
 ```bash
 # 给文档里的演示账号补齐邮箱验证（白名单，先备份 auth.json；本地/线上各执行一次）
 node scripts/verify-demo-emails.mjs --yes --backup-dir backups
-# 恢复到演示基线（线上示例：--baseline ~/demo-baseline --backup-dir ~/backups）
+# 恢复到演示基线（线上示例：--baseline ~/demo-baseline --backup-dir ~/backups --mirror-dir ~/backups-mirror）
 node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-dir ~/backups
+# 工作区一键演示准备（拉异地归档 → 线上还原基线并镜像 → 健康检查 + 巡检预演）：bash deploy/demo_prepare.sh
 ```
 
 线上 2026-12-18 起已开启 `EMAIL_VERIFY_REQUIRED=1`，演示账号全部已验证；演练中新建的未验证账号发单/接单会被 403 拦下，按侧栏「邮箱未验证 · 去验证 →」完成验证即可。
@@ -163,13 +167,14 @@ node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-
 ## 已知限制
 
 - 单实例 JSON 文件存储，不支持多副本；跨进程写锁只有进程内队列
-- 支付是**站内演示流程**：不接真实支付网关，点「支付完成」即生成已支付流水
-- 实名核验为格式与校验位验证 + 人工审核，未接第三方实名接口；未做未成年人拦截
+- 支付默认仍是**站内演示流程**（`PAYMENT_PROVIDER=demo`）；沙箱网关闭环（`sandbox`）代码/测试已就绪，**生产真实资金划转仍需商户号、证书、域名 HTTPS 与微信/支付宝适配器**（`docs/payment-gateway-plan.md` §5）
+- 实名默认 `manual`：本地校验 + 人工审核；`http` 第三方核验适配器已实现（HMAC 签名、失败关闭、不落证件号），但未配置真实供应商；注册年龄确认 + 实名 18 周岁校验已落地（仅靠身份证出生日期兜底，注册阶段是自报确认）
 - 域名与 HTTPS 暂缓（毕业作品阶段）：代码侧已就绪，HTTPS 请求会自动附加 `COOP` 与 `HSTS`，上线时按 `docs/runbook.md` §2.5 操作
+- 异地工具（`offsite-sync.mjs` 本地/NAS、rclone、rsync 与巡检 `OPS_OFFSITE_DIR`）已就绪，但线上尚未挂载外部 NAS/对象存储；群机器人告警已就绪，线上尚未填真实 webhook 地址
 - 邮箱验证门禁线上已开启（演示账号已验证）；本地开发默认关闭（`.env.example` 为 `0`）；`demo-reset.mjs` 还原后以基线为准
 - 搜索为关键词子串匹配，不是全文索引；无地图/定位与推送
 - `chain/` 只保留策略、schema 与验收入口，**不提供自动任务链**：`npm run chain` 会打印说明并以退出码 1 结束
-- 短信/推送通知未接入；域名与 HTTPS、真实支付网关、第三方实名核验与未成年人拦截仍需外部条件或产品决策（见 `docs/runbook.md` §7）
+- 短信/推送通知未接入；域名与 HTTPS、真实支付商户参数、第三方实名供应商账号、NAS/webhook 地址仍需外部条件（见 `docs/runbook.md` §7）
 
 ## 目录
 
@@ -180,7 +185,7 @@ assets/          前端脚本与样式（nav.js 统一左侧导航）
 src/auth/        认证、会话、实名、注销清理
 src/forum/       论坛
 src/orders/      订单/抢单/风控联动
-src/payments/    保证金与支付流水（v32）
+src/payments/    保证金、支付流水与沙箱网关/回调验签（v32/v41）
 src/favorites/   收藏
 src/messages/    私信、拉黑、举报
 src/notify/      通知中心

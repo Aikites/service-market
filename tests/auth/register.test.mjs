@@ -100,6 +100,17 @@ describe('注册接口', () => {
     expect(stored.termsVersion).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(stored.privacyVersion).toBe(stored.termsVersion);
     expect(Number.isNaN(Date.parse(stored.termsAcceptedAt))).toBe(false);
+    expect(stored.ageConfirmed).toBe(true);
+    expect(Number.isNaN(Date.parse(stored.ageConfirmedAt))).toBe(false);
+  });
+
+  it('未确认年满 18 周岁返回 400，且不创建用户', async () => {
+    const before = server.readData().users.length;
+    const email = nextEmail('underage');
+    const { response, payload } = await registerUser(server.base, { email, body: { ageConfirmed: undefined } });
+    expect(response.status).toBe(400);
+    expect(payload.error).toContain('18 周岁');
+    expect(server.readData().users.length).toBe(before);
   });
 
   it('显式拒绝协议返回 400，且不创建用户', async () => {

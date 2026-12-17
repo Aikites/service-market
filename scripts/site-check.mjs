@@ -157,7 +157,7 @@ async function register(api, name) {
   const response = await fetch(`${api.base}/api/auth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ name, email, password: PASSWORD, acceptTerms: true }),
+    body: JSON.stringify({ name, email, password: PASSWORD, acceptTerms: true, ageConfirmed: true }),
   });
   const payload = await response.json().catch(() => ({}));
   if (response.status !== 201) throw new Error(`注册失败 ${response.status}: ${JSON.stringify(payload)}`);
@@ -257,7 +257,8 @@ async function main() {
       expect(reg.includes('id="agree"'), '注册页没有同意勾选');
       expect(reg.includes('href="/terms"') && reg.includes('href="/privacy"'), '注册页没链到两份文本');
       expect(reg.includes('acceptTerms'), '注册页没有提交同意标记');
-      return '两份文本 + 勾选齐全';
+      expect(reg.includes('id="age"') && reg.includes('ageConfirmed'), '注册页没有 18 周岁确认');
+      return '两份文本 + 协议/年龄勾选齐全';
     });
 
     await check('页内弹窗组件提供输入框与确认框', async () => {
@@ -610,7 +611,7 @@ async function main() {
     await check('敏感词与昵称规则仍然生效', async () => {
       const badName = await api.post(
         '/api/auth/register',
-        { name: '平台管理员', email: `check${++emailSeq}@example.com`, password: PASSWORD, acceptTerms: true },
+        { name: '平台管理员', email: `check${++emailSeq}@example.com`, password: PASSWORD, acceptTerms: true, ageConfirmed: true },
         ''
       );
       expect(badName.status === 400, `保留昵称 ${badName.status}`);

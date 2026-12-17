@@ -16,6 +16,7 @@ import { HttpError } from './http.mjs';
 import { mutateStore, readStore } from './store.mjs';
 import { readStore as readOrdersStore } from '../orders/store.mjs';
 import { notify, NOTIFY_TYPE } from '../notify/service.mjs';
+import { verifyRealnameWithProvider } from './realname-provider.mjs';
 
 export const REALNAME_STATUS = Object.freeze({
   NONE: 'NONE',
@@ -135,6 +136,9 @@ export function realnameView(user) {
     submittedAt: record.submittedAt || null,
     reviewedAt: record.reviewedAt || null,
     note: typeof record.note === 'string' && record.note ? record.note : null,
+    provider: typeof record.provider === 'string' ? record.provider : 'manual',
+    providerRequestId: typeof record.providerRequestId === 'string' ? record.providerRequestId : null,
+    providerCheckedAt: record.providerCheckedAt || null,
   };
 }
 
@@ -164,6 +168,8 @@ export async function submitRealname({ userId, name, idNumber }) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '未登录');
   const cleanName = normalizeRealName(name);
   const parsed = parseIdNumber(idNumber);
+  // 第三方核验渠道：默认 manual 不发起外部请求；http 渠道在写库前核验，失败关闭不落库。
+  const verification = await verifyRealnameWithProvider({ name: cleanName, idNumber: parsed.idNumber, userId });
   const idHash = idFingerprint(parsed.idNumber);
   const idMasked = maskIdNumber(parsed.idNumber);
   const at = nowIso();
@@ -194,6 +200,9 @@ export async function submitRealname({ userId, name, idNumber }) {
       reviewedAt: null,
       reviewedBy: null,
       note: null,
+      provider: verification.provider,
+      providerRequestId: verification.requestId,
+      providerCheckedAt: verification.checkedAt,
     };
     user.updatedAt = at;
     return user;
@@ -341,6 +350,9 @@ export async function approveRealnameDirect({ userId, name, idNumber, adminId = 
       reviewedAt: at,
       reviewedBy: adminId,
       note: '直接通过',
+      provider: 'manual',
+      providerRequestId: null,
+      providerCheckedAt: null,
     };
     user.updatedAt = at;
     return user;

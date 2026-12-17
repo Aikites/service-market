@@ -20,6 +20,7 @@ describe('Cookie 的 Secure 标记', () => {
       email,
       password: TEST_PASSWORD,
       acceptTerms: true,
+      ageConfirmed: true,
     });
     expect(response.status).toBe(201);
     const cookie = response.headers.get('set-cookie');
@@ -34,6 +35,7 @@ describe('Cookie 的 Secure 标记', () => {
       email,
       password: TEST_PASSWORD,
       acceptTerms: true,
+      ageConfirmed: true,
     });
 
     // 认证测试的 postJson 第 4 个参数是自定义头。

@@ -34,6 +34,7 @@
     "demo:verify-emails": "node scripts/verify-demo-emails.mjs",
     "demo:snapshot": "node scripts/demo-reset.mjs --snapshot",
     "demo:reset": "node scripts/demo-reset.mjs --restore",
+    "offsite:sync": "node scripts/offsite-sync.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",

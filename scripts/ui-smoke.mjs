@@ -183,6 +183,7 @@ async function registerViaUi(browser, base, errors, steps, account) {
   await page.fill('#name', account.name);
   await page.fill('#email', account.email);
   await page.fill('#password', account.password);
+  await page.check('#age');
   await page.check('#agree');
   await page.click('#submit');
   await page.waitForSelector('.appnav-user:not([hidden])', { timeout: 15000 });
@@ -261,7 +262,7 @@ async function createProvider(base, stamp) {
   };
   const reg = await apiCall(base, '/api/auth/register', {
     method: 'POST',
-    body: { name: account.name, email: account.email, password: account.password, acceptTerms: true },
+    body: { name: account.name, email: account.email, password: account.password, acceptTerms: true, ageConfirmed: true },
   });
   if (reg.status !== 201 || !reg.payload.user || !reg.cookie) {
     throw new Error(`注册服务方失败：HTTP ${reg.status} ${JSON.stringify(reg.payload).slice(0, 160)}`);

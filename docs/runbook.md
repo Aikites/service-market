@@ -161,7 +161,24 @@ SITE_ORIGIN=http://175.24.207.162:9022
   白名单：`admin@qq.com`、`demo-admin@example.com`、`1744590013@qq.com`、`liming@qq.com`、`wangfang@qq.com`、`chenjie@qq.com`、`zhaomin@qq.com`、`demo@example.com`、`runner@example.com`。真实注册用户不在白名单内，仍需走邮件验证。
 - 2026-12-18 线上状态：上述演示/管理员账号已全部标记；ACTIVE 15 人中已验证 8（53.3%），剩余 7 个为历史测试注册号（`114214@qq.com`、`1@1.com`、`kk@qq.com`、`123@qq.com`、`13131159199@qq.com`、`17876795687@163.com`、`george260224@outlook.com`）。给它们发单/接单会 403，登录后按侧栏提示验证即可。
 - 回滚：把 `~/site.env` 里 `EMAIL_VERIFY_REQUIRED` 改回 `0` 并重启服务即可（`kill` 当前 app 进程后 `setsid bash ~/start-detached.sh`）。
-- 第三方实名核验与未成年人拦截未接入，属产品/合规决策项，不在此开关范围内。
+- 年龄确认与第三方实名核验（v41）见 §2.7。
+
+### 2.7 年龄门禁与第三方实名核验（v41）
+
+- **注册年龄确认**：`POST /api/auth/register` 必须同时带 `acceptTerms=true` 与 `ageConfirmed=true`，否则 400；用户记录落库 `ageConfirmed/ageConfirmedAt/ageConfirmedIp`。注册页有两个必勾选框（协议、年满 18 周岁），未勾选按钮禁用。
+- **实名 18 周岁兜底**：实名提交仍按身份证出生日期计算年龄，未满 18 周岁直接 400「需年满 18 周岁才能实名认证」；未实名不能发单/接单，所以即使自报确认不实也无法参与交易。
+- **第三方核验渠道**（默认 `REALNAME_PROVIDER=manual`，只做本地格式/校验位/年龄 + 人工审核，不发任何外部请求）：
+  ```bash
+  REALNAME_PROVIDER=http
+  REALNAME_PROVIDER_URL=https://核验网关.example/verify
+  REALNAME_PROVIDER_TOKEN=<供应商令牌>
+  REALNAME_PROVIDER_TIMEOUT_MS=8000
+  ```
+  协议：站点 `POST` JSON `{ name, idNumber, userId }`，带 `Authorization: Bearer <token>` 与 `X-Provider-Signature: hex(HMAC-SHA256(token, 原始请求体))`；网关返回 `{ verified: true|false, requestId?, reason? }`。
+  - 只有 `verified=true` 才落 `realname.status=PENDING` 并记录 `provider/providerRequestId/providerCheckedAt`，仍由管理员最终审核；
+  - `verified=false` 返回 422 且不落实名记录；超时/非 2xx/报文异常返回 503 **失败关闭**（不会静默退回人工）；
+  - 生产环境（`NODE_ENV=production`）要求 `https://`；证件号只在内存转发，不写日志、不落盘。
+- 当前线上保持 `manual`；启用 `http` 前先用供应商沙箱跑通并同步更新协议/隐私文本（新增支付/核验共享信息说明）。
 
 ## 3. 升级流程
 
@@ -204,7 +221,13 @@ node scripts/restore-drill.mjs --dir backups          # 恢复演练：解到临
   - `35 3 * * *` `backup-check` 回读校验；
   - `40 3 * * 0` 每周日 `restore-drill --dir ~/backups` 恢复演练（输出追加到 `~/backup.log`）。
   每日只产出一份归档，镜像目录保留同名副本。
-- **异地**：镜像目录必须与主备份不在同一块盘（挂载第二块盘/NAS/云盘同步目录），再定期用 `rsync`/对象存储拉走一份；当前线上镜像仍在同一台机器上，防误删不防整机故障。2026-12-17 起开发机可通过工作区脚本 `deploy/pull_offsite.sh` 把线上最新归档拉到 `offsite-backups/`（保留 14 份，并用 `backup-check --no-live-check` 校验），已落一份 `data-20261216-235658.tar.gz`；这依赖开发机开机后手动/计划执行，演示前建议再拉一次。
+- **异地/NAS（v41 工具已落地）**：镜像目录必须与主备份不在同一块盘（挂载第二块盘/NAS/云盘同步目录），再用 `scripts/offsite-sync.mjs` 推到真正的第二故障域：
+  ```bash
+  node scripts/offsite-sync.mjs --from backups --to /mnt/nas/backup --keep 14     # 本地/挂载 NAS：复制 + sha256 校验 + 清理旧副本
+  node scripts/offsite-sync.mjs --from backups --to rclone:nas:backup            # rclone 远端：copyto + size 校验
+  node scripts/offsite-sync.mjs --from backups --to rsync:user@host:/srv/backup  # rsync over SSH（--checksum）
+  ```
+  也可用 `OPS_OFFSITE_TARGET` 设默认目标；`--dry-run` 只预览。NAS 挂载到本机某目录时，把该目录填到 `~/site.env` 的 `OPS_OFFSITE_DIR`，巡检会要求最新归档已出现在那里（缺失报 `offsite:missing`），并在备份 cron 后追加一次 `offsite-sync.mjs`。**当前线上尚未挂载外部 NAS，也没有配置 `OPS_OFFSITE_DIR`**；开发机仍用 `bash deploy/pull_offsite.sh` 拉最新归档到工作区 `offsite-backups/` 作为第二机器副本（手动/按需执行，演示前 `deploy/demo_prepare.sh` 会先拉一次）。
 - **恢复演练**：`restore-drill.mjs` 校验归档 → 解包到系统临时目录 → 复核每个文件/图片 sha256 → 把 13+1 份数据指到临时目录跑 `checkDataHealth()` → 按流水与订单 `deposits` 快照对账（paymentId/状态/金额一致、已结束订单无 PAID 残留）。任何一步失败退出码 1；每周自动跑一次，结果留在 `~/backup.log`。
 
 ### 4.2 备份为什么必须回读校验
@@ -233,6 +256,7 @@ cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/ops-watch.mjs --dry-
   6. 实名待审超过 `OPS_REVIEW_SLA_HOURS`（默认 24h）或注销冷静期已届满未清理（提醒到管理台处理）。
 - **注意备份目录**：线上备份在 `~/backups`（不是 `~/app/backups`），所以 cron 里必须显式给 `OPS_BACKUP_DIR=~/backups`、`OPS_MIRROR_DIR=~/backups-mirror`、`OPS_DISK_PATH=~/app`，否则巡检会误报「没有归档」或跳过磁盘检查（2026-12-16 上线时踩过，已修正）。
 - 告警邮件发到 `OPS_ALERT_EMAIL`（未配则用 `SMTP_FROM`，即站点自己的 QQ 邮箱），主题带 `[交易站点巡检]`；新异常立即发，持续异常每 360 分钟重发一次（`OPS_ALERT_COOLDOWN_MINUTES`），恢复时发「已恢复」。状态在 `data/.ops-watch-state.json`。未配置 SMTP 时邮件只落 `data/outbox`。
+- **群机器人（v41）**：在 `~/site.env` 增加 `export OPS_ALERT_WEBHOOK_URL="https://..."` 即可与邮件并行推送（`OPS_ALERT_WEBHOOK_TYPE=auto` 按域名自动识别企业微信 `qyapi.weixin.qq.com`、钉钉 `oapi.dingtalk.com`、飞书 `open.feishu.cn`，其余按通用 JSON；也可显式指定 `wecom|dingtalk|feishu|generic`）。企业微信/钉钉返回 `errcode≠0`、飞书返回 `code≠0`、HTTP 非 2xx 或超时都记为失败并在日志提示，但不会阻塞邮件发送。**当前线上未配置群机器人地址**（需要先在群内创建机器人并复制 webhook 地址）。
 - 2026-12-17 起线上 `~/site.env` 显式写入 `export OPS_ALERT_EMAIL="1744590013@qq.com"`（站点管理员常用 QQ 邮箱，与 SMTP 发信账号一致）；要换收件人改这一行即可，改完无需重启服务，cron 下次执行自动生效。2026-12-18 已用 `mail-check --to` 实测该地址可收信（SMTP 直投 780ms），并试跑 `ops-watch --dry-run` 全部正常。
 - 日志切割（copytruncate，不重启进程）：
   ```bash
@@ -282,13 +306,13 @@ cd ~/app
 - 基线在 `~/demo-baseline`（站点目录外），本地基线放在 `demo-baseline/`（已 `.gitignore`，不要提交）。
 - 还原会覆盖 `auth.json`，快照之后新注册的账号会消失；演示账号的已验证状态以基线为准（线上基线是补完邮箱验证后创建的）。
 - 2026-12-18 线上已建立 `~/demo-baseline` 并实际执行过一次还原演练：还原前后 `--check` 一致、健康检查 200，还原前自动备份在 `~/backups`。
-- 方案/答辩前一天建议顺手跑一次 `bash deploy/pull_offsite.sh` 把最新归档拉到本地留档。
+- **固定流程（v41 一键脚本）**：在开发机工作区执行 `bash deploy/demo_prepare.sh`，依次完成：拉取线上最新归档到 `offsite-backups/` 并校验 → 线上 `demo-reset --restore --yes --baseline ~/demo-baseline --backup-dir ~/backups --mirror-dir ~/backups-mirror`（`--mirror-dir` 为 v41 新增，还原前备份同时同步镜像，避免巡检报镜像缺失）→ `--check` 与 `/api/health`、`ops-watch --dry-run`。还原后刷新浏览器即可。
 
 ## 5. 发布前的闸门
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 77 文件 / 306 项
+npx vitest run                 # 81 文件 / 319 项
 node scripts/e2e-smoke.mjs     # 17 步 API 全链路（自起临时服务）
 node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册→发单→发布保证金→管理台审核→接单→接单保证金；需 npm install 与 npx playwright install chromium）
 ```
@@ -321,4 +345,5 @@ node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册
   4. 单日写到触顶（`ORDER_SWEEP_INTERVAL_MS` 扫单与写锁开始出现可感知排队）。
 - **图片**：`data/uploads/` 持续增长时，先看 `scripts/uploads-gc.mjs` 预演与孤图回收；单目录超过约 10 万张或磁盘告警频繁时，再考虑按用户/日期分片或对象存储（届时备份脚本需同步支持远端拉取）。
 - **日志**：`~/app.log`、`~/watchdog.log`、`~/backup.log`、`~/ops-watch.log` 由 `scripts/log-rotate.mjs` 每周切割（见 §4.3），单份上限 5MB、保留 3 份；`ops-watch` 会在磁盘 >85% 时告警。
-- **下一步路线**：域名与 HTTPS（§2.5，代码已就绪）→ 打开邮箱验证门禁（§2.6）→ 恢复演练与镜像放到独立介质（§4）→ 真实支付网关（需商户资质，接口契约与幂等要求见 `docs/payment-gateway-plan.md`）→ 第三方实名核验/未成年人拦截（需供应商与合规评估）。
+- **v41 已落地（代码与本地验证）**：沙箱支付网关闭环与验签回调、注册年龄确认 + 第三方实名核验适配器、NAS/rclone/rsync 异地同步脚本与巡检项、群机器人告警、一键演示准备脚本。
+- **仍需外部条件才能生效**：真实支付商户号/证书与渠道适配（`docs/payment-gateway-plan.md` §5）、第三方实名供应商账号与合规文本更新、NAS/对象存储目的地与备份 cron 接入、群机器人 webhook 地址、域名与 HTTPS（按毕业作品阶段暂缓）。

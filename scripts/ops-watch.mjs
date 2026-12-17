@@ -17,6 +17,9 @@
 //
 // 收件人：OPS_ALERT_EMAIL，未配置时退回 SMTP_FROM（线上即站点自己的 QQ 邮箱）。
 // 未配置 SMTP_HOST 时 sendMail 会写 data/outbox，不会真的发信（仅日志可见）。
+// 群机器人（v41）：配置 OPS_ALERT_WEBHOOK_URL 后与邮件并行推送；OPS_ALERT_WEBHOOK_TYPE=auto|wecom|dingtalk|feishu|generic，
+// auto 按域名识别（qyapi.weixin.qq.com / oapi.dingtalk.com / open.feishu.cn 或 larksuite.com），其余按 generic。
+// 异地/NAS（v41）：配置 OPS_OFFSITE_DIR（挂载的 NAS/异地同步目录）后，最新归档也必须已同步到该目录。
 //
 // 用法：
 //   node scripts/ops-watch.mjs                       # 巡检并按需发信
@@ -43,6 +46,7 @@ export function opsConfig(overrides = {}) {
     baseUrl: String(overrides.baseUrl || process.env.OPS_BASE_URL || 'http://127.0.0.1:9022').replace(/\/+$/, ''),
     backupDir: resolve(overrides.backupDir || process.env.OPS_BACKUP_DIR || join(root, 'backups')),
     mirrorDir: overrides.mirrorDir || process.env.OPS_MIRROR_DIR || '',
+    offsiteDir: overrides.offsiteDir || process.env.OPS_OFFSITE_DIR || '',
     diskPath: overrides.diskPath || process.env.OPS_DISK_PATH || '',
     stateFile: resolve(overrides.stateFile || process.env.OPS_STATE_FILE || join(root, 'data/.ops-watch-state.json')),
     maxAgeHours: positive(overrides.maxAgeHours || process.env.OPS_BACKUP_MAX_AGE_HOURS, 26),
@@ -51,6 +55,8 @@ export function opsConfig(overrides = {}) {
     reviewSlaHours: positive(overrides.reviewSlaHours || process.env.OPS_REVIEW_SLA_HOURS, 24),
     cooldownMs: positive(overrides.cooldownMs || process.env.OPS_ALERT_COOLDOWN_MINUTES, 360) * 60 * 1000,
     to: overrides.to || process.env.OPS_ALERT_EMAIL || process.env.SMTP_FROM || process.env.SMTP_USER || '',
+    webhookUrl: overrides.webhookUrl || process.env.OPS_ALERT_WEBHOOK_URL || '',
+    webhookType: overrides.webhookType || process.env.OPS_ALERT_WEBHOOK_TYPE || 'auto',
   };
 }
 
@@ -220,6 +226,81 @@ function checkMirror({ backupDir, mirrorDir, newest }) {
   ];
 }
 
+function checkOffsite({ offsiteDir, newest }) {
+  if (!offsiteDir || !newest) return [];
+  const name = newest.split(/[\\/]/).pop();
+  const offsiteFile = join(offsiteDir, name);
+  if (existsSync(offsiteFile)) return [];
+  return [
+    {
+      code: 'offsite',
+      key: 'offsite:missing',
+      message: `异地/NAS 目录 ${offsiteDir} 缺少最新归档 ${name}（运行 scripts/offsite-sync.mjs 同步到独立介质）`,
+    },
+  ];
+}
+
+export const WEBHOOK_TYPES = ['auto', 'wecom', 'dingtalk', 'feishu', 'generic'];
+
+export function webhookTypeFor(url, configured = 'auto') {
+  const wanted = String(configured || 'auto').trim().toLowerCase();
+  if (wanted !== 'auto' && WEBHOOK_TYPES.includes(wanted)) return wanted;
+  let host = '';
+  try {
+    host = new URL(String(url || '')).hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  if (host === 'qyapi.weixin.qq.com') return 'wecom';
+  if (host === 'oapi.dingtalk.com') return 'dingtalk';
+  if (host === 'open.feishu.cn' || host.endsWith('.feishu.cn') || host === 'open.larksuite.com' || host.endsWith('.larksuite.com')) {
+    return 'feishu';
+  }
+  return 'generic';
+}
+
+export function buildWebhookPayload(type, { subject, text } = {}) {
+  const content = `${subject || '巡检通知'}\n${text || ''}`.trim().slice(0, 3800);
+  if (type === 'wecom') return { msgtype: 'text', text: { content } };
+  if (type === 'dingtalk') return { msgtype: 'text', text: { content } };
+  if (type === 'feishu') return { msg_type: 'text', content: { text: content } };
+  return { source: 'ops-watch', subject: subject || '', text: text || '', ts: new Date().toISOString() };
+}
+
+// 推送一条群机器人消息；返回结果对象，不抛异常，邮件与 webhook 互不阻塞。
+export async function sendWebhook({ url, type = 'auto', subject, text, fetchImpl = fetch } = {}) {
+  if (!url) return { ok: false, skipped: true, detail: 'no-webhook-url' };
+  const resolved = webhookTypeFor(url, type);
+  const payload = buildWebhookPayload(resolved, { subject, text });
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    });
+    const raw = await response.text();
+    let data = null;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+    let ok = response.ok;
+    if (ok && resolved === 'wecom' && data && data.errcode !== undefined && data.errcode !== 0) ok = false;
+    if (ok && resolved === 'dingtalk' && data && data.errcode !== undefined && data.errcode !== 0) ok = false;
+    if (ok && resolved === 'feishu' && data && data.code !== undefined && data.code !== 0) ok = false;
+    return {
+      ok,
+      type: resolved,
+      status: response.status,
+      detail: ok ? 'sent' : `HTTP ${response.status}${data && data.errmsg ? ` ${String(data.errmsg).slice(0, 120)}` : ''}`,
+    };
+  } catch (error) {
+    return { ok: false, type: resolved, status: 0, detail: error && error.message ? String(error.message).slice(0, 160) : 'request-failed' };
+  }
+}
+
 // 汇总所有检查；不写任何文件、不发信，便于测试与 --dry-run。
 export async function evaluateOps(config, { now = Date.now() } = {}) {
   const issues = [];
@@ -238,6 +319,7 @@ export async function evaluateOps(config, { now = Date.now() } = {}) {
   const backup = checkBackup({ backupDir: config.backupDir, now, maxAgeHours: config.maxAgeHours });
   issues.push(...backup.issues);
   issues.push(...checkMirror({ mirrorDir: config.mirrorDir, newest: backup.newest }));
+  issues.push(...checkOffsite({ offsiteDir: config.offsiteDir, newest: backup.newest }));
   return { ok: issues.length === 0, issues, newestArchive: backup.newest };
 }
 
@@ -326,7 +408,7 @@ function parseArgs(argv) {
 async function main() {
   const { hasFlag, option } = parseArgs(process.argv.slice(2));
   if (hasFlag('--help') || hasFlag('-h')) {
-    console.log('用法: node scripts/ops-watch.mjs [--base <url>] [--backup-dir <dir>] [--mirror-dir <dir>] [--disk-path <path>] [--to <email>] [--dry-run] [--json]');
+    console.log('用法: node scripts/ops-watch.mjs [--base <url>] [--backup-dir <dir>] [--mirror-dir <dir>] [--offsite-dir <dir>] [--disk-path <path>] [--to <email>] [--webhook-url <url>] [--webhook-type auto|wecom|dingtalk|feishu|generic] [--dry-run] [--json]');
     process.exit(0);
   }
   const dryRun = hasFlag('--dry-run');
@@ -334,8 +416,11 @@ async function main() {
     baseUrl: option('--base', ''),
     backupDir: option('--backup-dir', '') || undefined,
     mirrorDir: option('--mirror-dir', '') || undefined,
+    offsiteDir: option('--offsite-dir', '') || undefined,
     diskPath: option('--disk-path', ''),
     to: option('--to', '') || undefined,
+    webhookUrl: option('--webhook-url', '') || undefined,
+    webhookType: option('--webhook-type', '') || undefined,
   });
   const now = Date.now();
   const result = await evaluateOps(config, { now });
@@ -343,6 +428,7 @@ async function main() {
   const decision = decideNotification(state, result.issues, now, config.cooldownMs);
 
   let mail = null;
+  let webhook = null;
   if (decision.notify && !dryRun) {
     const message = buildMessage({ notify: decision.notify, issues: result.issues, recoveries: decision.recoveries, config, newestArchive: result.newestArchive });
     if (!config.to) {
@@ -356,17 +442,25 @@ async function main() {
         mail = { to: config.to, subject: message.subject, delivered: 'failed' };
       }
     }
+    if (config.webhookUrl) {
+      const pushed = await sendWebhook({ url: config.webhookUrl, type: config.webhookType, subject: message.subject, text: message.text });
+      webhook = { type: pushed.type, delivered: pushed.ok ? 'sent' : 'failed', status: pushed.status, detail: pushed.detail };
+      if (!pushed.ok) console.error(`[ops-watch] 群机器人告警发送失败：${pushed.type} ${pushed.detail}`);
+    }
     writeState(config.stateFile, decision.nextState);
   } else if (!result.ok && decision.notify && dryRun) {
-    mail = { to: config.to, subject: buildMessage({ notify: decision.notify, issues: result.issues, recoveries: decision.recoveries, config, newestArchive: result.newestArchive }).subject, delivered: 'dry-run' };
+    const message = buildMessage({ notify: decision.notify, issues: result.issues, recoveries: decision.recoveries, config, newestArchive: result.newestArchive });
+    mail = { to: config.to, subject: message.subject, delivered: 'dry-run' };
+    if (config.webhookUrl) webhook = { type: webhookTypeFor(config.webhookUrl, config.webhookType), delivered: 'dry-run' };
   }
 
   if (hasFlag('--json')) {
-    console.log(JSON.stringify({ ok: result.ok, issues: result.issues, newestArchive: result.newestArchive, notify: decision.notify, mail }, null, 2));
+    console.log(JSON.stringify({ ok: result.ok, issues: result.issues, newestArchive: result.newestArchive, notify: decision.notify, mail, webhook }, null, 2));
   } else if (result.ok) {
-    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份、镜像、数据体积与账号 SLA 均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
+    console.log(`[ops-watch] OK ${new Date(now).toISOString()} 健康、磁盘、备份、镜像、异地目录、数据体积与账号 SLA 均正常${decision.notify === 'recovery' ? '（恢复通知已发送）' : ''}`);
   } else {
-    console.error(`[ops-watch] FAIL ${new Date(now).toISOString()} ${result.issues.length} 项异常${mail ? `，通知：${mail.delivered}` : ''}`);
+    const notified = [mail, webhook].filter(Boolean).map((item) => item.delivered).join('/');
+    console.error(`[ops-watch] FAIL ${new Date(now).toISOString()} ${result.issues.length} 项异常${notified ? `，通知：${notified}` : ''}`);
     for (const issue of result.issues) console.error(`  - [${issue.code}] ${issue.message}`);
   }
   process.exit(result.ok ? 0 : 1);

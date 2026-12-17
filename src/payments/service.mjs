@@ -10,8 +10,10 @@
 //
 // 这里不 import orders/service（否则和订单退款钩子形成环）：订单数据的只读取 orders/store。
 
+import { randomBytes } from 'node:crypto';
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readOrdersStore } from '../orders/store.mjs';
+import { gatewayCheckoutUrl, newGatewayTradeNo, paymentProvider } from './gateway.mjs';
 import { mutateStore, newPaymentId, readStore } from './store.mjs';
 
 // 10 元人民币。前端与文案都从这里取，避免三处各写一个数。
@@ -67,6 +69,11 @@ export function publicPayment(payment) {
     role: payment.role,
     amountCents: payment.amountCents,
     status: payment.status,
+    provider: payment.provider || 'demo',
+    gatewayTradeNo: payment.gatewayTradeNo || null,
+    checkoutUrl: payment.checkoutUrl || null,
+    refundNo: payment.refundNo || null,
+    notifyHash: payment.notifyHash || null,
     method: payment.method,
     createdAt: payment.createdAt,
     expiresAt: payment.expiresAt,
@@ -125,6 +132,8 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
 
   const fallback = cleanRole === 'BUYER' ? order.depositCents || DEPOSIT_MIN_CENTS : DEPOSIT_MIN_CENTS;
   const amount = normalizeDepositCents(amountCents, fallback);
+  const provider = paymentProvider();
+  const gatewayTradeNo = provider === 'sandbox' ? newGatewayTradeNo('sbx') : null;
 
   return mutateStore((store) => {
     const now = nowIso();
@@ -134,12 +143,15 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
         item.userId === userId &&
         item.role === cleanRole &&
         item.status === 'PENDING' &&
-        !expired(item)
+        !expired(item) &&
+        (item.provider || 'demo') === provider
     );
     if (existing) {
       existing.amountCents = amount;
       existing.updatedAt = now;
       existing.expiresAt = new Date(Date.now() + PAYMENT_TTL_MS).toISOString();
+      if (provider === 'sandbox' && !existing.gatewayTradeNo) existing.gatewayTradeNo = gatewayTradeNo;
+      if (provider === 'sandbox') existing.checkoutUrl = gatewayCheckoutUrl({ orderId, role: cleanRole });
       return { payment: publicPayment(existing), reused: true };
     }
     // 过期的旧流水标记掉，别让它一直挂在 PENDING 里。
@@ -156,6 +168,11 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
       role: cleanRole,
       amountCents: amount,
       status: 'PENDING',
+      provider,
+      gatewayTradeNo,
+      checkoutUrl: provider === 'sandbox' ? gatewayCheckoutUrl({ orderId, role: cleanRole }) : null,
+      notifyHash: null,
+      refundNo: null,
       method: null,
       createdAt: now,
       updatedAt: now,
@@ -181,6 +198,9 @@ export async function confirmPayment({ paymentId, userId, method = 'DEMO' } = {}
     const payment = store.payments.find((item) => item.id === id);
     if (!payment) throw new HttpError(404, '支付单不存在');
     if (payment.userId !== userId) throw new HttpError(403, '只能支付自己的保证金');
+    if ((payment.provider || 'demo') !== 'demo') {
+      throw new HttpError(409, '该笔保证金需通过支付渠道收银台完成支付，不能直接确认');
+    }
     if (payment.status === 'PAID') return { payment: publicPayment(payment), alreadyPaid: true };
     if (payment.status !== 'PENDING') {
       throw new HttpError(409, '这笔保证金已结束，不能再次支付');
@@ -196,6 +216,53 @@ export async function confirmPayment({ paymentId, userId, method = 'DEMO' } = {}
     const now = nowIso();
     payment.status = 'PAID';
     payment.method = String(method || 'DEMO').slice(0, 20);
+    payment.paidAt = now;
+    payment.updatedAt = now;
+    return { payment: publicPayment(payment), alreadyPaid: false };
+  });
+}
+
+// 网关回调落账：只接受与本地流水完全一致的渠道、交易号、金额与币种。
+// 幂等——同一笔重复回调（或回调重试）直接返回已支付，不重复记账。
+export async function markGatewayPaymentPaid({
+  provider,
+  paymentId,
+  tradeNo,
+  amountCents,
+  currency = 'CNY',
+  method = 'SANDBOX',
+  notifyHash = null,
+} = {}) {
+  const cleanProvider = String(provider || '').trim().toLowerCase();
+  if (cleanProvider !== 'sandbox') throw new HttpError(404, '未知支付渠道');
+  const id = String(paymentId || '').trim();
+  if (!/^pay_[A-Za-z0-9_-]{4,60}$/.test(id)) throw new HttpError(400, '支付单号不合法');
+  if (String(currency || '').toUpperCase() !== 'CNY') throw new HttpError(409, '回调币种与本地流水不一致');
+  const paidAmount = Number(amountCents);
+  if (!Number.isSafeInteger(paidAmount) || paidAmount <= 0) throw new HttpError(400, '回调金额不合法');
+
+  return mutateStore((store) => {
+    const payment = store.payments.find((item) => item.id === id);
+    if (!payment) throw new HttpError(404, '支付单不存在');
+    if ((payment.provider || 'demo') !== cleanProvider) throw new HttpError(409, '支付渠道与本地流水不一致');
+    if (paidAmount !== payment.amountCents) throw new HttpError(409, '回调金额与本地流水不一致');
+    const cleanTradeNo = String(tradeNo || '').trim();
+    if (!cleanTradeNo || (payment.gatewayTradeNo && payment.gatewayTradeNo !== cleanTradeNo)) {
+      throw new HttpError(409, '回调交易号与本地流水不一致');
+    }
+    if (payment.status === 'PAID' || payment.status === 'REFUNDED' || payment.status === 'FORFEITED') {
+      return { payment: publicPayment(payment), alreadyPaid: true };
+    }
+    if (payment.status === 'EXPIRED') throw new HttpError(409, '支付流水已过期，不能入账');
+    if (payment.status !== 'PENDING') throw new HttpError(409, '支付流水状态不允许入账');
+    if (expired(payment)) {
+      throw new HttpError(409, '支付流水已超过支付时限，请重新发起');
+    }
+    const now = nowIso();
+    payment.status = 'PAID';
+    payment.method = String(method || 'SANDBOX').trim().toUpperCase().slice(0, 20) || 'SANDBOX';
+    payment.gatewayTradeNo = cleanTradeNo;
+    payment.notifyHash = typeof notifyHash === 'string' && notifyHash ? notifyHash.slice(0, 64) : null;
     payment.paidAt = now;
     payment.updatedAt = now;
     return { payment: publicPayment(payment), alreadyPaid: false };
@@ -249,7 +316,13 @@ export async function settleOrderDeposits({
       payment.settleReason = reason ? String(reason).slice(0, 120) : null;
       payment.updatedAt = now;
       if (isForfeit) payment.forfeitedAt = now;
-      else payment.refundedAt = now;
+      else {
+        payment.refundedAt = now;
+        // 网关渠道的退款单号：沙箱模拟受理成功；真实网关接入时由适配器返回受理号。
+        if (payment.provider === 'sandbox' && !payment.refundNo) {
+          payment.refundNo = `rf_${Date.now()}_${randomBytes(5).toString('hex')}`;
+        }
+      }
       updated.push(publicPayment(payment));
     }
     return updated;
