@@ -10,7 +10,13 @@
 // 多少钱（amountCents）、当前状态（PENDING/PAID/REFUNDED/FORFEITED/EXPIRED）。
 // 状态机只允许：PENDING -> PAID -> REFUNDED / FORFEITED，PENDING -> EXPIRED。
 // 默认 demo 渠道 PAID 由「支付完成」按钮写入；v41 起支持 sandbox 渠道，PAID 由验签回调写入。
-// provider/gatewayTradeNo/checkoutUrl/notifyHash/refundNo 为网关预留字段，老流水缺省按 demo 处理。
+//
+// v42 起退款分两层：
+//   - status=REFUNDED 是业务口径（订单判定应退，订单侧快照镜像它，口径不变）；
+//   - refund 子对象是渠道资金口径（仅 gateway 渠道有）：status=PENDING/SUCCESS/FAILED，
+//     no 即我方退款单号（= 渠道 out_refund_no，幂等键），由 refund-worker 推进；
+//     FAILED 且 manual=true 表示自动重试已放弃，等人工处理。
+// provider/gatewayTradeNo/checkoutUrl/notifyHash/refundNo 为网关字段，老流水缺省按 demo 处理。
 
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -24,7 +30,32 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_FILE = 'data/payments.json';
 export const PAYMENTS_VERSION = 1;
 export const PAYMENT_STATUSES = ['PENDING', 'PAID', 'REFUNDED', 'FORFEITED', 'EXPIRED'];
+export const REFUND_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'];
 const ROLES = ['BUYER', 'PROVIDER'];
+
+function normalizeRefund(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const status = REFUND_STATUSES.includes(raw.status) ? raw.status : null;
+  const no = typeof raw.no === 'string' && /^rf_[A-Za-z0-9_]{1,60}$/.test(raw.no) ? raw.no : null;
+  if (!status || !no) return null;
+  const attempts = Number(raw.attempts);
+  const queries = Number(raw.queries);
+  return {
+    status,
+    no,
+    requestedAt: timeText(raw.requestedAt),
+    succeededAt: timeText(raw.succeededAt),
+    channelRefundNo:
+      typeof raw.channelRefundNo === 'string' && raw.channelRefundNo ? raw.channelRefundNo.slice(0, 80) : null,
+    attempts: Number.isSafeInteger(attempts) && attempts >= 0 ? attempts : 0,
+    queries: Number.isSafeInteger(queries) && queries >= 0 ? queries : 0,
+    lastAttemptAt: timeText(raw.lastAttemptAt),
+    nextTryAt: timeText(raw.nextTryAt),
+    error: typeof raw.error === 'string' && raw.error ? raw.error.slice(0, 200) : null,
+    manual: raw.manual === true,
+    notifyHash: typeof raw.notifyHash === 'string' && raw.notifyHash ? raw.notifyHash.slice(0, 64) : null,
+  };
+}
 
 export function paymentsFilePath() {
   const custom = process.env.PAYMENTS_DATA_FILE;
@@ -58,6 +89,7 @@ function normalizePayment(raw) {
   const amountCents = Number(raw.amountCents);
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return null;
   const provider = PAYMENT_PROVIDERS.includes(raw.provider) ? raw.provider : 'demo';
+  const refund = normalizeRefund(raw.refund);
   return {
     id: raw.id,
     orderId: raw.orderId,
@@ -69,7 +101,8 @@ function normalizePayment(raw) {
     gatewayTradeNo: typeof raw.gatewayTradeNo === 'string' && raw.gatewayTradeNo ? raw.gatewayTradeNo : null,
     checkoutUrl: typeof raw.checkoutUrl === 'string' && raw.checkoutUrl ? raw.checkoutUrl : null,
     notifyHash: typeof raw.notifyHash === 'string' && raw.notifyHash ? raw.notifyHash : null,
-    refundNo: typeof raw.refundNo === 'string' && raw.refundNo ? raw.refundNo : null,
+    refund,
+    refundNo: refund ? refund.no : typeof raw.refundNo === 'string' && raw.refundNo ? raw.refundNo : null,
     method: typeof raw.method === 'string' ? raw.method : null,
     createdAt: timeText(raw.createdAt) || new Date(0).toISOString(),
     updatedAt: timeText(raw.updatedAt) || null,

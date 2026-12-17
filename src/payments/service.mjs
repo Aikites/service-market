@@ -4,16 +4,17 @@
 //   - 发单前要缴「发布保证金」，接单前要缴「接单保证金」，两边都不得低于 10 元；
 //   - 金额一律整数分，前端只能决定"多缴"，不能决定"少缴"；
 //   - 演示环境没有真实支付网关：PENDING 由「支付完成」按钮直接转 PAID（method=DEMO）；
-//   - 保证金在订单完成/取消/超时关闭后原路退回（REFUNDED）；
+//   - 保证金在订单完成/取消/超时关闭后原路退回：demo 渠道同步置 REFUNDED；gateway 渠道（sandbox/真实）
+//     在流水的 refund 子状态上生成 PENDING 任务，由 refund-worker 调渠道退款接口推进到 SUCCESS/FAILED；
 //   - 责任方违约或中途跑路时，其保证金转为 FORFEITED（不退），另一方照退；
 //   - 支付流水单独落在 data/payments.json，订单里只存 paymentId + 快照，避免两边各算一套。
 //
 // 这里不 import orders/service（否则和订单退款钩子形成环）：订单数据的只读取 orders/store。
 
-import { randomBytes } from 'node:crypto';
 import { HttpError } from '../auth/http.mjs';
 import { readStore as readOrdersStore } from '../orders/store.mjs';
-import { gatewayCheckoutUrl, newGatewayTradeNo, paymentProvider } from './gateway.mjs';
+import { channelFor, getChannel } from './channels/index.mjs';
+import { newRefundNo, paymentProvider } from './gateway.mjs';
 import { mutateStore, newPaymentId, readStore } from './store.mjs';
 
 // 10 元人民币。前端与文案都从这里取，避免三处各写一个数。
@@ -73,6 +74,19 @@ export function publicPayment(payment) {
     gatewayTradeNo: payment.gatewayTradeNo || null,
     checkoutUrl: payment.checkoutUrl || null,
     refundNo: payment.refundNo || null,
+    // 渠道退款子状态（仅 gateway 渠道有）：REFUNDED 是业务应退，refund.status 才是资金是否退回。
+    refund: payment.refund
+      ? {
+          status: payment.refund.status,
+          no: payment.refund.no,
+          channelRefundNo: payment.refund.channelRefundNo || null,
+          requestedAt: payment.refund.requestedAt || null,
+          succeededAt: payment.refund.succeededAt || null,
+          attempts: payment.refund.attempts || 0,
+          manual: payment.refund.manual === true,
+          error: payment.refund.error || null,
+        }
+      : null,
     notifyHash: payment.notifyHash || null,
     method: payment.method,
     createdAt: payment.createdAt,
@@ -133,7 +147,9 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
   const fallback = cleanRole === 'BUYER' ? order.depositCents || DEPOSIT_MIN_CENTS : DEPOSIT_MIN_CENTS;
   const amount = normalizeDepositCents(amountCents, fallback);
   const provider = paymentProvider();
-  const gatewayTradeNo = provider === 'sandbox' ? newGatewayTradeNo('sbx') : null;
+  const channel = getChannel(provider);
+  const gatewayTradeNo = channel.gateway ? channel.issueTradeNo() : null;
+  const checkoutUrl = channel.gateway ? channel.checkoutUrl({ orderId, role: cleanRole }) : null;
 
   return mutateStore((store) => {
     const now = nowIso();
@@ -150,8 +166,8 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
       existing.amountCents = amount;
       existing.updatedAt = now;
       existing.expiresAt = new Date(Date.now() + PAYMENT_TTL_MS).toISOString();
-      if (provider === 'sandbox' && !existing.gatewayTradeNo) existing.gatewayTradeNo = gatewayTradeNo;
-      if (provider === 'sandbox') existing.checkoutUrl = gatewayCheckoutUrl({ orderId, role: cleanRole });
+      if (channel.gateway && !existing.gatewayTradeNo) existing.gatewayTradeNo = gatewayTradeNo;
+      if (channel.gateway) existing.checkoutUrl = checkoutUrl;
       return { payment: publicPayment(existing), reused: true };
     }
     // 过期的旧流水标记掉，别让它一直挂在 PENDING 里。
@@ -170,8 +186,9 @@ export async function createDepositPayment({ orderId, userId, role, amountCents 
       status: 'PENDING',
       provider,
       gatewayTradeNo,
-      checkoutUrl: provider === 'sandbox' ? gatewayCheckoutUrl({ orderId, role: cleanRole }) : null,
+      checkoutUrl,
       notifyHash: null,
+      refund: null,
       refundNo: null,
       method: null,
       createdAt: now,
@@ -234,7 +251,8 @@ export async function markGatewayPaymentPaid({
   notifyHash = null,
 } = {}) {
   const cleanProvider = String(provider || '').trim().toLowerCase();
-  if (cleanProvider !== 'sandbox') throw new HttpError(404, '未知支付渠道');
+  const channel = channelFor(cleanProvider);
+  if (!channel || !channel.gateway) throw new HttpError(404, '未知支付渠道');
   const id = String(paymentId || '').trim();
   if (!/^pay_[A-Za-z0-9_-]{4,60}$/.test(id)) throw new HttpError(400, '支付单号不合法');
   if (String(currency || '').toUpperCase() !== 'CNY') throw new HttpError(409, '回调币种与本地流水不一致');
@@ -266,6 +284,71 @@ export async function markGatewayPaymentPaid({
     payment.paidAt = now;
     payment.updatedAt = now;
     return { payment: publicPayment(payment), alreadyPaid: false };
+  });
+}
+
+// 渠道退款结果落账（回调/主动查询共用）：按 refund.no 找到流水，校验渠道、金额、币种一致才改 refund 子状态。
+// 幂等：已 SUCCESS 的退款再收到任何结果都直接返回成功（不回退、不重复退）。
+export async function markGatewayRefundResult({
+  provider,
+  refundNo,
+  state,
+  channelRefundNo = null,
+  amountCents = null,
+  currency = null,
+  reason = null,
+  retryable = false,
+  notifyHash = null,
+} = {}) {
+  const channel = getChannel(provider);
+  if (!channel.gateway) throw new HttpError(404, '未知支付渠道');
+  const cleanState = state === 'SUCCESS' ? 'SUCCESS' : state === 'FAILED' ? 'FAILED' : null;
+  if (!cleanState) throw new HttpError(400, '退款结果状态不合法');
+  const no = String(refundNo || '').trim();
+  if (!/^rf_[A-Za-z0-9_]{1,60}$/.test(no)) throw new HttpError(400, '退款单号不合法');
+  if (currency !== null && currency !== undefined && String(currency).toUpperCase() !== 'CNY') {
+    throw new HttpError(409, '回调币种与本地流水不一致');
+  }
+  let notifiedAmount = null;
+  if (amountCents !== null && amountCents !== undefined) {
+    notifiedAmount = Number(amountCents);
+    if (!Number.isSafeInteger(notifiedAmount) || notifiedAmount <= 0) throw new HttpError(400, '回调金额不合法');
+  }
+
+  return mutateStore((store) => {
+    const payment = store.payments.find((item) => item.refund && item.refund.no === no);
+    if (!payment) throw new HttpError(404, '退款任务不存在');
+    if ((payment.provider || 'demo') !== channel.name) throw new HttpError(409, '支付渠道与本地流水不一致');
+    if (notifiedAmount !== null && notifiedAmount !== payment.amountCents) {
+      throw new HttpError(409, '回调金额与本地流水不一致');
+    }
+    const refund = payment.refund;
+    if (refund.status === 'SUCCESS') {
+      return { payment: publicPayment(payment), already: true, refundState: refund.status };
+    }
+    const now = nowIso();
+    const hash = typeof notifyHash === 'string' && notifyHash ? notifyHash.slice(0, 64) : null;
+    if (cleanState === 'SUCCESS') {
+      refund.status = 'SUCCESS';
+      refund.succeededAt = now;
+      refund.channelRefundNo =
+        typeof channelRefundNo === 'string' && channelRefundNo
+          ? channelRefundNo.slice(0, 80)
+          : refund.channelRefundNo || null;
+      refund.error = null;
+      refund.manual = false;
+      refund.nextTryAt = null;
+      if (hash) refund.notifyHash = hash;
+    } else {
+      refund.status = 'FAILED';
+      refund.error = typeof reason === 'string' && reason ? reason.slice(0, 200) : '渠道退款失败';
+      const willRetry = retryable === true;
+      refund.manual = !willRetry;
+      refund.nextTryAt = willRetry ? now : null;
+      if (hash) refund.notifyHash = hash;
+    }
+    payment.updatedAt = now;
+    return { payment: publicPayment(payment), already: false, refundState: refund.status };
   });
 }
 
@@ -318,9 +401,26 @@ export async function settleOrderDeposits({
       if (isForfeit) payment.forfeitedAt = now;
       else {
         payment.refundedAt = now;
-        // 网关渠道的退款单号：沙箱模拟受理成功；真实网关接入时由适配器返回受理号。
-        if (payment.provider === 'sandbox' && !payment.refundNo) {
-          payment.refundNo = `rf_${Date.now()}_${randomBytes(5).toString('hex')}`;
+        // gateway 渠道（sandbox/真实）：业务上已判定应退，同时生成渠道退款任务（PENDING），
+        // 由 refund-worker 调渠道退款接口推进到 SUCCESS/FAILED；本函数不再伪造退款成功。
+        const channel = channelFor(payment.provider || 'demo');
+        if (channel && channel.gateway && !payment.refund) {
+          const no = payment.refundNo && /^rf_/.test(payment.refundNo) ? payment.refundNo : newRefundNo();
+          payment.refund = {
+            status: 'PENDING',
+            no,
+            requestedAt: now,
+            succeededAt: null,
+            channelRefundNo: null,
+            attempts: 0,
+            queries: 0,
+            lastAttemptAt: null,
+            nextTryAt: now,
+            error: null,
+            manual: false,
+            notifyHash: null,
+          };
+          payment.refundNo = no;
         }
       }
       updated.push(publicPayment(payment));

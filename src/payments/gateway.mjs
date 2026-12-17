@@ -44,6 +44,12 @@ export function newGatewayTradeNo(prefix = 'sbx') {
   return `${prefix}_${Date.now()}_${randomBytes(6).toString('hex')}`;
 }
 
+// 退款单号（v42）：我方生成的 out_refund_no，同时是渠道退款的幂等键。
+// 退款任务首次生成后不再变化，重试/补查都复用同一个号。
+export function newRefundNo() {
+  return `rf_${Date.now()}_${randomBytes(6).toString('hex')}`;
+}
+
 export function gatewayCheckoutUrl({ orderId, role }) {
   return `/pay?order=${encodeURIComponent(orderId)}&role=${encodeURIComponent(role)}&gateway=sandbox`;
 }

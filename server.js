@@ -24,6 +24,7 @@ import { handleShareRoute } from './src/share/routes.mjs';
 import { handleProfileRoute } from './src/profile/routes.mjs';
 import { handleFavoriteRoute } from './src/favorites/routes.mjs';
 import { handlePaymentRoute } from './src/payments/routes.mjs';
+import { refundIntervalMs, refundWorkerEnabled, startRefundWorker } from './src/payments/refund-worker.mjs';
 import { checkDataHealth } from './src/health.mjs';
 import { trustedProxies } from './src/net/client-ip.mjs';
 import { isDataError } from './src/storage/data-error.mjs';
@@ -921,6 +922,18 @@ function startupDiagnostics(actualPort) {
     // 启动 1 分钟后先跑一次（让数据文件就绪），之后按间隔重复；unref 不阻止进程退出。
     setTimeout(runGc, 60_000).unref();
     setInterval(runGc, Math.max(UPLOADS_GC_INTERVAL_MS, 60_000)).unref();
+  }
+
+  // 渠道退款 worker（v42）：扫 refund=PENDING/可重试 FAILED 的流水调渠道退款；demo 渠道没有退款任务，空转无副作用。
+  if (refundWorkerEnabled()) {
+    startRefundWorker();
+    console.log(
+      `[payments] 退款 worker：每 ${(refundIntervalMs() / 1000).toFixed(0)}s 扫描待退流水；demo 渠道无退款任务时不动作（PAYMENT_REFUND_WORKER=0 可关）`
+    );
+  } else {
+    console.log(
+      '[payments] 退款 worker 已关闭（PAYMENT_REFUND_WORKER=0）；gateway 渠道退款需人工执行 scripts/pay-refunds.mjs --once'
+    );
   }
 }
 

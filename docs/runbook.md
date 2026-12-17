@@ -180,6 +180,22 @@ SITE_ORIGIN=http://175.24.207.162:9022
   - 生产环境（`NODE_ENV=production`）要求 `https://`；证件号只在内存转发，不写日志、不落盘。
 - 当前线上保持 `manual`；启用 `http` 前先用供应商沙箱跑通并同步更新协议/隐私文本（新增支付/核验共享信息说明）。
 
+### 2.8 渠道退款任务与人工重推（v42）
+
+- **口径分层**：流水 `status=REFUNDED` 是业务口径（订单完成/取消/超时/放弃/封禁结算时立即写入，订单快照继续镜像它）；渠道资金是否退回看 `refund.status`：`PENDING`（待渠道受理/确认）→ `SUCCESS`（已退回，带 `channelRefundNo` 与 `succeededAt`）或 `FAILED`（`manual=true` 表示自动重试已放弃，等人工）。`FORFEITED` 不走渠道退款；`demo` 渠道不产生 `refund` 子对象，维持同步退回。
+- **执行**：`server.js` 启动后每 `PAYMENT_REFUND_INTERVAL_MS`（默认 15s）由 `src/payments/refund-worker.mjs` 扫描到期任务：新任务/可重试失败调 `channel.refund()`（退款单号 `refund.no` 即渠道 `out_refund_no`，重推幂等）；渠道返回受理中（`PENDING`）则按 `PAYMENT_REFUND_QUERY_AFTER_MS`（默认 5 分钟）改走 `channel.queryRefund()` 补查；可重试失败按 30s→2m→10m→1h→6h 退避，累计 8 次仍失败或不可重试失败直接 `FAILED + manual`。可用 `PAYMENT_REFUND_WORKER=0` 关闭进程内 worker。
+- **回调**：`POST /api/payments/notify/:provider` 在验签后按 `event` 分发，除 `payment.paid` 外支持 `refund.succeeded` / `refund.failed`（字段：`refundNo`、`channelRefundNo?`、`amountCents`、`currency`、`reason?`、`retryable?`）；金额/币种/渠道与本地不一致返回 409 不落账，已 `SUCCESS` 的退款再收到任何结果幂等忽略（不回退）。
+- **人工排查/重推**（`~/app` 下先 `. ~/site.env`）：
+  ```bash
+  ~/runtime/node/bin/node scripts/pay-refunds.mjs --once                 # 手动跑一轮（cron 兜底/关闭 worker 时）
+  ~/runtime/node/bin/node scripts/pay-refunds.mjs --retry <payId> --json # 重置并重推一笔转人工/卡住的退款
+  ~/runtime/node/bin/node scripts/pay-refunds.mjs --now <ISO> --limit 5  # 排障模拟时间
+  grep -n "\"manual\": true" data/payments.json                         # 找转人工的退款流水
+  ```
+  退出码：0 正常 / 1 执行失败 / 2 用法错误。`--retry` 会把 `refund` 重置为 `PENDING`（清 `manual`、`attempts`、`queries`、`error`）并用同一 `refund.no` 重推，不会重复退款。
+- **模拟/测试**（仅联调与测试，生产不配即 `sync`）：`PAYMENT_SANDBOX_REFUND_MODE=sync|pending|retry|fatal`（默认 sync 同步成功；pending 受理后等回调/查询；retry 前 `PAYMENT_SANDBOX_RETRY_FAILS` 次可重试失败后成功；fatal 不可重试失败）。
+- **尚未做**：日终对账脚本（`scripts/pay-reconcile.mjs`）与巡检对账项、`refund:failed`/`refund:stuck` 告警属第二步；真实渠道需按 `src/payments/channels/index.mjs` 契约新增适配器。
+
 ## 3. 升级流程
 
 ```bash
@@ -312,7 +328,7 @@ cd ~/app
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 81 文件 / 319 项
+npx vitest run                 # 83 文件 / 325 项
 node scripts/e2e-smoke.mjs     # 17 步 API 全链路（自起临时服务）
 node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册→发单→发布保证金→管理台审核→接单→接单保证金；需 npm install 与 npx playwright install chromium）
 ```
@@ -346,4 +362,5 @@ node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册
 - **图片**：`data/uploads/` 持续增长时，先看 `scripts/uploads-gc.mjs` 预演与孤图回收；单目录超过约 10 万张或磁盘告警频繁时，再考虑按用户/日期分片或对象存储（届时备份脚本需同步支持远端拉取）。
 - **日志**：`~/app.log`、`~/watchdog.log`、`~/backup.log`、`~/ops-watch.log` 由 `scripts/log-rotate.mjs` 每周切割（见 §4.3），单份上限 5MB、保留 3 份；`ops-watch` 会在磁盘 >85% 时告警。
 - **v41 已落地（代码与本地验证）**：沙箱支付网关闭环与验签回调、注册年龄确认 + 第三方实名核验适配器、NAS/rclone/rsync 异地同步脚本与巡检项、群机器人告警、一键演示准备脚本。
+- **v42 第一步已落地（代码与本地验证）**：渠道退款任务（流水 `refund` 子状态、`refund-worker` 进程内定时器 + `scripts/pay-refunds.mjs` 手动/重推、`refund.succeeded/failed` 回调事件、退避重试与转人工、沙箱退款模拟）；线上仍 `PAYMENT_PROVIDER=demo`，无真实资金流。第二步：对账脚本、巡检退款/对账检查、真实渠道适配器。
 - **仍需外部条件才能生效**：真实支付商户号/证书与渠道适配（`docs/payment-gateway-plan.md` §5）、第三方实名供应商账号与合规文本更新、NAS/对象存储目的地与备份 cron 接入、群机器人 webhook 地址、域名与 HTTPS（按毕业作品阶段暂缓）。

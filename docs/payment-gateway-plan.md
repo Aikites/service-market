@@ -1,8 +1,9 @@
 # 真实支付网关接入规划（v41 沙箱闭环已落地；生产仍待商户资质）
 
-> 当前状态（2026-12-18 v41）：默认 `PAYMENT_PROVIDER=demo` 仍是**站内演示流程**——`POST /api/payments/:id/confirm` 直接置为已支付；
-> 新增 `PAYMENT_PROVIDER=sandbox` 沙箱网关闭环（下单生成 `gatewayTradeNo` → 只能经 HMAC 回调验签后置 `PAID` → 金额/币种/交易号核对 → 幂等 → 推进订单 → 退款单号），
-> 代码与测试已就绪，生产真实网关只需按同一回调契约接入商户参数（见 §5）。
+> 当前状态（2026-12-18 v42 第一步）：默认 `PAYMENT_PROVIDER=demo` 仍是**站内演示流程**——`POST /api/payments/:id/confirm` 直接置为已支付；
+> 新增 `PAYMENT_PROVIDER=sandbox` 沙箱网关闭环（下单生成 `gatewayTradeNo` → 只能经 HMAC 回调验签后置 `PAID` → 金额/币种/交易号核对 → 幂等 → 推进订单），
+> 并在 v42 加上**渠道退款任务闭环**（业务 `REFUNDED` 与渠道资金 `refund.status` 分层 → 退款 worker 调渠道退款 → 退款回调/主动查询 → 退避重试/转人工）；
+> 代码与测试已就绪，生产真实网关只需按同一回调契约接入商户参数（见 §5、§6）。
 > 订单与流水口径已按真实账本设计（金额整数分、一次缴纳一条记录、状态机 `PENDING → PAID → REFUNDED / FORFEITED`，
 > 抢单失败只退本人那笔、重复确认幂等、封禁/注销按角色结算）。本文件列出接入真实网关前必须补齐的部分，
 > 以及不依赖网关、现在就能定的口径。
@@ -31,7 +32,7 @@
 1. **回调先验签再落库**；同一 `gatewayTradeNo` 多次回调只生效一次（状态机只允许 `PENDING → PAID`，其余直接返回成功）。
 2. **金额以服务端流水为准**：回调金额、币种与本地 `amountCents` 不一致时置为异常并告警，绝不入账。
 3. **订单状态与支付状态解耦**：只有流水 `PAID` 后才允许推进订单（沿用现有 `ensureBuyerDeposit / claimWithDeposit` 的校验点）。
-4. **退款/没收走网关原路**：网关退款成功（或受理成功）后才把流水改为 `REFUNDED`；失败保持 `PAID` 并重试，记 `settleReason`。
+4. **退款/没收走网关原路（v42 起以 `refund` 子状态落地）**：业务判定应退时流水立即 `status=REFUNDED` 并生成 `refund.status=PENDING` 任务（`refund.no` 即渠道 `out_refund_no`、幂等键）；只有渠道受理并确认成功才把 `refund.status` 置 `SUCCESS`（带 `channelRefundNo`）；失败保持/重试，达上限转 `FAILED + manual` 由人工重推（`scripts/pay-refunds.mjs --retry <payId>`）。`demo` 渠道无 `refund` 子对象，维持同步退回；`FORFEITED` 不调渠道退款。
 5. **超时关闭**：`PENDING` 流水超时（当前 `ORDER_DEPOSIT_TTL_HOURS` 24h）调网关关单，再置 `EXPIRED`。
 6. **密钥不进仓库**：只放 `~/site.env`（权限 600）或服务器密钥文件；日志与错误响应不得回显密钥、完整回调报文中的敏感字段。
 
@@ -54,7 +55,7 @@
   - `POST /api/payments/notify/sandbox` 外部回调入口：无需会话，读取原始 JSON 体，校验 `X-Payment-Timestamp`（5 分钟内）+ `X-Payment-Signature=hex(HMAC-SHA256(secret, ts + "." + rawBody))`。
 - 回调幂等与核对：只处理 `event=payment.paid`；`provider/金额/币种/交易号` 必须与本地流水一致（否则 409 不入账）；同一笔重复回调返回 `alreadyPaid=true`；`PENDING → PAID` 后统一走 `finalizePaidPayment`（买家推进 OPEN；接单方抢单失败仍只退本次一笔）。
 - 流水新增字段：`provider`、`gatewayTradeNo`、`checkoutUrl`、`notifyHash`、`refundNo`（老流水缺省 `provider=demo` 兼容）。
-- 退款/没收：沙箱与 demo 在订单完成/取消/违约时按原口径把流水置 `REFUNDED/FORFEITED`，sandbox 的 REFUNDED 流水生成 `refundNo`。
+- 退款/没收：订单完成/取消/违约时按原口径把流水置 `REFUNDED/FORFEITED`，订单快照继续镜像；`sandbox` 的 `REFUNDED` 流水在 v42 起不再同步伪造退款成功，而是生成 `refund` 子对象进入渠道退款队列（见 §6）。
 - 测试：`tests/site/payment-gateway.test.mjs`（缺签/错签/过期/少额/错币种不入账、有效回调推进 OPEN、重复回调幂等、沙箱收银台接单与退款单号）。
 
 **接入生产真实网关仍需补齐的只有外部条件与渠道适配**：
@@ -62,3 +63,18 @@
 1. 域名 + HTTPS（§2.5）与商户号/密钥/证书；把 `~/site.env` 的 `PAYMENT_PROVIDER` 从 `demo` 切到真实适配器名，并配置 `PAYMENT_WEBHOOK_SECRET`；
 2. 真实渠道适配器（微信支付 V3 / 支付宝）负责：统一下单返回 `gatewayTradeNo/checkoutUrl`、回调验签（证书/平台公钥）后转成上面的标准 `payment.paid` 报文、原路退款/关单 API、日终账单；
 3. 生产默认仍 `demo`，未获商户资质前不产生真实资金流；切换与回滚只需改 `~/site.env` 的 `PAYMENT_PROVIDER` 并重启。
+
+## 6. v42 第一步已实现：渠道退款任务闭环（沙箱可跑通）
+
+- **数据（`payments.json` 流水 `refund` 子对象，仅 gateway 渠道）**：
+  `{ status: 'PENDING'|'SUCCESS'|'FAILED', no: 'rf_<ts>_<hex>', requestedAt, succeededAt, channelRefundNo, attempts, queries, lastAttemptAt, nextTryAt, error, manual, notifyHash }`；
+  `refund.no` 即我方退款单号 = 渠道 `out_refund_no`（幂等键，生成后不再变化）；`refundNo` 字段保留为其镜像。
+  老流水没有 `refund` 对象时不做任何渠道动作（不会把历史沙箱/演示流水误当真退款重推）。
+- **产生**：`settleOrderDeposits`（订单侧唯一退款收口）在 `status=REFUNDED` 的同一次写盘里生成 `refund=PENDING` 任务，不新建队列文件（流水本身即 outbox）。
+- **执行**：`src/payments/refund-worker.mjs`；`server.js` 启动进程内定时器（默认 15s，`PAYMENT_REFUND_WORKER=0` 可关）。到期任务：新任务/可重试 `FAILED` → `channel.refund({payment, refundNo, attempt, now})`；已受理 `PENDING` 且 `attempts>0` → `channel.queryRefund({payment, refundNo, now})`（`PAYMENT_REFUND_QUERY_AFTER_MS`，默认 5 分钟起查）。可重试失败退避 30s→2m→10m→1h→6h，8 次后或不可重试失败 → `FAILED + manual=true`；查询上限 96 次。`scripts/pay-refunds.mjs` 支持 `--once / --retry <payId> / --now / --limit / --json`。
+- **回调**：`POST /api/payments/notify/:provider` 验签后按 `event` 分发：`payment.paid`（原逻辑）、`refund.succeeded` / `refund.failed`（`{ refundNo, channelRefundNo?, amountCents, currency, reason?, retryable? }`）。`markGatewayRefundResult` 校验渠道/退款单号/金额/币种，已 `SUCCESS` 的退款再收到任何结果幂等忽略且不回退。
+- **沙箱模拟（仅联调/测试）**：`PAYMENT_SANDBOX_REFUND_MODE=sync|pending|retry|fatal`；`sync` 默认同步成功（`channelRefundNo = sbxrf_*`）；`pending` 受理后等回调、`queryRefund` 返回成功（模拟丢回调）；`retry` 前 `PAYMENT_SANDBOX_RETRY_FAILS` 次可重试失败；`fatal` 不可重试失败。
+- **测试**：`tests/site/payment-refund.test.mjs`（4 用例）、`tests/scripts/pay-refunds.test.mjs`（2 用例）；`tests/site/payment-gateway.test.mjs` 改为断言结算只生成 `PENDING` 任务。总数 83 文件 / 325 用例。
+- **渠道适配契约（接入真实渠道时新增 `channels/wechat.mjs`、`channels/alipay.mjs` 并注册到 `channels/index.mjs`）**：
+  `name/gateway/issueTradeNo()/checkoutUrl({orderId,role})/refund({payment,refundNo,attempt,now})/queryRefund({payment,refundNo,now})`，退款与查询返回 `{ state: 'SUCCESS'|'PENDING'|'FAILED', channelRefundNo?, retryable?, error? }`。真实渠道差异（微信支付 V3 / 支付宝的验签、退款接口、退款回调、账单接口）见实施说明。
+- **第二步未做**：日终对账脚本（渠道账单 ↔ `payments.json` ↔ `orders.deposits` 快照三方比对、差异报告）、`ops-watch` 的 `refund:failed/refund:stuck/reconcile` 巡检告警、前端退款状态文案、真实渠道适配器。

@@ -48,6 +48,8 @@ beforeAll(async () => {
     DEPOSIT_REQUIRED: '1',
     PAYMENT_PROVIDER: 'sandbox',
     PAYMENT_WEBHOOK_SECRET: SECRET,
+    // v42：退款由 refund-worker 异步推进，本文件只验证支付闭环与「结算时生成 PENDING 退款任务」，关掉定时器避免抢跑。
+    PAYMENT_REFUND_WORKER: '0',
   });
 });
 
@@ -177,6 +179,16 @@ describe('沙箱网关支付与回调', () => {
       expect(row.status).toBe('REFUNDED');
       expect(row.refundNo).toMatch(/^rf_\d+_[0-9a-f]+$/);
       expect(row.provider).toBe('sandbox');
+      // v42：业务已退（REFUNDED）与渠道资金（refund 子状态）分层——结算只生成 PENDING 任务，由 worker 推进。
+      expect(row.refund).toMatchObject({
+        status: 'PENDING',
+        no: row.refundNo,
+        attempts: 0,
+        queries: 0,
+        manual: false,
+        channelRefundNo: null,
+        succeededAt: null,
+      });
     }
   });
 

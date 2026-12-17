@@ -73,6 +73,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 | `DEPOSIT_REQUIRED` | 是否启用保证金，默认 `1`；`0` 时发单直接进大厅（仅老测试使用） |
 | `DEPOSIT_MIN_CENTS` | 保证金下限，默认 `1000`（¥10） |
 | `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | `demo`（默认，站内确认）或 `sandbox`（沙箱网关：下单→HMAC 回调验签→幂等入账；密钥必须显式配置） |
+| `PAYMENT_REFUND_WORKER` / `PAYMENT_REFUND_INTERVAL_MS` / `PAYMENT_REFUND_QUERY_AFTER_MS` | 渠道退款 worker（v42）：默认开启、每 15s 扫描 gateway 渠道待退流水；受理后默认 5 分钟开始主动查询；`PAYMENT_REFUND_WORKER=0` 关闭定时器改人工/ cron 跑 `scripts/pay-refunds.mjs --once`；`demo` 渠道无退款任务不动作 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 验证邮件与找回密码的唯一通道；不配则只落 `data/outbox`，用户收不到信 |
 | `AUTH_DATA_FILE`、`FORUM_DATA_FILE`、`ORDERS_DATA_FILE`、`MESSAGES_DATA_FILE`、`REVIEWS_DATA_FILE`、`REPORTS_DATA_FILE`、`RISK_DATA_FILE`、`NOTIFICATIONS_DATA_FILE`、`SOCIAL_DATA_FILE`、`PROFILES_DATA_FILE`、`SHARES_DATA_FILE`、`PAYMENTS_DATA_FILE`、`FAVORITES_DATA_FILE` | 13 份业务数据文件的路径覆盖，默认 `data/<name>.json` |
 | `UPLOAD_DIR` / `UPLOAD_INDEX_FILE` | 图片目录（默认 `data/uploads`）与上传配额账本（默认 `data/uploads.json`） |
@@ -91,7 +92,7 @@ node scripts/seed-drill.mjs --yes --data-dir ./drill-data   # 演习数据：6 �
 - 论坛：板块、帖子、回复、点赞、编辑窗口、作者软删除、关键词搜索、收藏、转发计数
 - 发单广场：分类、关键词搜索、排序、预算、地点、期望时间；发单方编辑、取消、删除
 - 抢单：一口价、先到先得、并发只有一个成功；`PENDING_DEPOSIT → OPEN → CLAIMED → IN_PROGRESS → COMPLETED`，另有 `CANCELLED`
-- 保证金（v32 起；v41 增加沙箱网关）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算；`PAYMENT_PROVIDER=sandbox` 走「下单→HMAC 回调验签→金额/币种/交易号核对→幂等入账→通知单号」，`demo` 仍为站内演示确认
+- 保证金（v32 起；v41 增加沙箱网关）：发布保证金与接单保证金，支持支付/退回/没收，流水独立记账（`payments.json`）；抢单失败只退本人那笔、重复确认幂等、封禁与注销按角色结算；`PAYMENT_PROVIDER=sandbox` 走「下单→HMAC 回调验签→金额/币种/交易号核对→幂等入账→通知单号」，`demo` 仍为站内演示确认；v42 起渠道退款拆成 `refund` 子状态（PENDING/SUCCESS/FAILED），由退款 worker 调渠道接口推进、支持回调/主动查询/退避重试/转人工（`scripts/pay-refunds.mjs --retry` 人工重推），`demo` 仍同步退回
 - 评价与信用：完成订单后双方各评一次，评分 1–5，信用分/等级
 - 私信与治理：会话、未读数、用户搜索、发消息、拉黑、举报；后台可处理举报与封禁（封禁时自动结算其保证金）
 - 个人主页与社交：封面/头像/主题/签名装扮、关注与粉丝、动态流、通知中心
@@ -142,7 +143,7 @@ bash deploy/pull_offsite.sh
 ## 测试
 
 ```bash
-npx vitest run                 # 81 个文件 / 319 个用例
+npx vitest run                 # 83 个文件 / 325 个用例
 node scripts/site-check.mjs    # 27 项站点自检
 node scripts/e2e-smoke.mjs     # 17 步 API 端到端（注册→实名→发单→保证金→接单→开始→完成）
 node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（24 项：匿名/窄屏/注册/发单/保证金/管理台审核/接单；需 npm install 与 npx playwright install chromium）
@@ -150,7 +151,7 @@ node scripts/verify.mjs        # 10 个阶段，0 违规才算过
 npx eslint . && npx tsc --noEmit
 ```
 
-测试覆盖认证、实名与第三方核验适配器、年龄确认、协议同意、论坛、订单与抢单、保证金支付/退款/没收、沙箱网关回调验签与幂等、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、异地同步、群机器人告警、演示邮箱标记与演示基线还原。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
+测试覆盖认证、实名与第三方核验适配器、年龄确认、协议同意、论坛、订单与抢单、保证金支付/退款/没收、沙箱网关回调验签与幂等、渠道退款任务（退款回调/主动查询/退避重试/转人工与命令行重推）、风控、私信、通知、评价、管理员、同源校验、健康检查、上传配额与回收、种子/备份/注销清理/备份巡检脚本、异地同步、群机器人告警、演示邮箱标记与演示基线还原。浏览器冒烟可用 `--base <url> [--email ... --password ...]` 指向已有站点做只读走查。
 
 ## 演示前准备
 
@@ -167,7 +168,7 @@ node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-
 ## 已知限制
 
 - 单实例 JSON 文件存储，不支持多副本；跨进程写锁只有进程内队列
-- 支付默认仍是**站内演示流程**（`PAYMENT_PROVIDER=demo`）；沙箱网关闭环（`sandbox`）代码/测试已就绪，**生产真实资金划转仍需商户号、证书、域名 HTTPS 与微信/支付宝适配器**（`docs/payment-gateway-plan.md` §5）
+- 支付默认仍是**站内演示流程**（`PAYMENT_PROVIDER=demo`）；沙箱网关闭环（`sandbox`）与渠道退款任务（v42：worker/回调/查询/退避/人工重推）代码/测试已就绪，**生产真实资金划转与渠道侧退款/对账仍需商户号、证书、域名 HTTPS 与微信/支付宝适配器**（`docs/payment-gateway-plan.md` §5、§6）；渠道退款目前只有沙箱模拟（`PAYMENT_SANDBOX_REFUND_MODE`），真实渠道适配器与日终对账脚本尚未接入
 - 实名默认 `manual`：本地校验 + 人工审核；`http` 第三方核验适配器已实现（HMAC 签名、失败关闭、不落证件号），但未配置真实供应商；注册年龄确认 + 实名 18 周岁校验已落地（仅靠身份证出生日期兜底，注册阶段是自报确认）
 - 域名与 HTTPS 暂缓（毕业作品阶段）：代码侧已就绪，HTTPS 请求会自动附加 `COOP` 与 `HSTS`，上线时按 `docs/runbook.md` §2.5 操作
 - 异地工具（`offsite-sync.mjs` 本地/NAS、rclone、rsync 与巡检 `OPS_OFFSITE_DIR`）已就绪，但线上尚未挂载外部 NAS/对象存储；群机器人告警已就绪，线上尚未填真实 webhook 地址
@@ -185,7 +186,7 @@ assets/          前端脚本与样式（nav.js 统一左侧导航）
 src/auth/        认证、会话、实名、注销清理
 src/forum/       论坛
 src/orders/      订单/抢单/风控联动
-src/payments/    保证金、支付流水与沙箱网关/回调验签（v32/v41）
+src/payments/    保证金、支付流水、渠道适配（channels/）、沙箱网关/回调验签（v32/v41）与退款 worker（v42）
 src/favorites/   收藏
 src/messages/    私信、拉黑、举报
 src/notify/      通知中心

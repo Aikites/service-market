@@ -6,6 +6,7 @@
 //   POST /api/payments/:id/confirm { method }                   登录：demo 渠道「支付完成」（sandbox 会 409）
 //   POST /api/payments/:id/sandbox/pay { method }               登录：沙箱收银台模拟支付，走同一条验签回调
 //   POST /api/payments/notify/:provider                         网关回调（无会话/无 CSRF；HMAC 验签 + 幂等）
+//       事件：payment.paid（入账并推进订单）/ refund.succeeded / refund.failed（推进 refund 子状态，幂等）
 //
 // 订单侧推进统一收口在 finalizePaidPayment：只有流水 PAID 后才允许把订单推到 OPEN 或 CLAIMED；
 // 抢单失败按原路退回本次这一笔（paymentId 收窄），不连带同一单其它接单人的保证金。
@@ -32,6 +33,7 @@ import {
   depositEnabled,
   findPaymentById,
   markGatewayPaymentPaid,
+  markGatewayRefundResult,
   normalizeRole,
   paymentSummary,
   settleOrderDeposits,
@@ -168,11 +170,11 @@ async function handleConfirm(req, res, ctx) {
   return sendJson(res, 200, { ok: true, payment: finalized.payment, order: finalized.order, alreadyPaid: finalized.alreadyPaid });
 }
 
-// 沙箱/真实回调共用入口：先验签、再解析、再核对金额与流水，最后才推进订单。
+// 沙箱/真实回调共用入口：先验签、再解析，再按事件分发（支付入账 / 退款结果），全部幂等。
 async function processGatewayNotification(provider, { rawBody, signature, timestamp, now = Date.now() }) {
   const config = paymentProviderConfig();
   if (provider !== 'sandbox') throw new HttpError(404, '未知支付渠道');
-  if (config.provider !== 'sandbox') throw new HttpError(409, '当前支付渠道未启用该网关回调');
+  if (config.provider !== provider) throw new HttpError(409, '当前支付渠道未启用该网关回调');
   if (!config.secret) throw new HttpError(503, '支付回调密钥未配置（PAYMENT_WEBHOOK_SECRET）');
   if (!verifyGatewaySignature({ rawBody, signature, timestamp, secret: config.secret, now })) {
     throw new HttpError(401, '回调验签失败或时间戳过期');
@@ -187,21 +189,55 @@ async function processGatewayNotification(provider, { rawBody, signature, timest
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new HttpError(400, '回调报文必须是 JSON 对象');
   }
-  if (payload.event !== 'payment.paid') {
-    return { ignored: true, payment: null, order: null, alreadyPaid: false };
-  }
+  const event = typeof payload.event === 'string' ? payload.event : '';
   const notifyHash = createHash('sha256').update(rawBody).digest('hex');
-  const marked = await markGatewayPaymentPaid({
-    provider,
-    paymentId: payload.paymentId,
-    tradeNo: payload.tradeNo,
-    amountCents: payload.amountCents,
-    currency: payload.currency,
-    method: payload.method || 'SANDBOX',
-    notifyHash,
-  });
-  const finalized = await finalizePaidPayment({ payment: marked.payment, alreadyPaid: marked.alreadyPaid });
-  return { ignored: false, payment: finalized.payment, order: finalized.order, alreadyPaid: marked.alreadyPaid };
+
+  if (event === 'payment.paid') {
+    const marked = await markGatewayPaymentPaid({
+      provider,
+      paymentId: payload.paymentId,
+      tradeNo: payload.tradeNo,
+      amountCents: payload.amountCents,
+      currency: payload.currency,
+      method: payload.method || 'SANDBOX',
+      notifyHash,
+    });
+    const finalized = await finalizePaidPayment({ payment: marked.payment, alreadyPaid: marked.alreadyPaid });
+    return {
+      ignored: false,
+      event,
+      payment: finalized.payment,
+      order: finalized.order,
+      alreadyPaid: marked.alreadyPaid,
+      refund: null,
+    };
+  }
+
+  // v42：渠道退款结果回调（refund.succeeded / refund.failed）。金额、币种、渠道与退款单号必须与本地一致。
+  if (event === 'refund.succeeded' || event === 'refund.failed') {
+    const marked = await markGatewayRefundResult({
+      provider,
+      refundNo: payload.refundNo,
+      state: event === 'refund.succeeded' ? 'SUCCESS' : 'FAILED',
+      channelRefundNo: payload.channelRefundNo,
+      amountCents: payload.amountCents,
+      currency: payload.currency,
+      reason: payload.reason,
+      retryable: payload.retryable === true,
+      notifyHash,
+    });
+    return {
+      ignored: false,
+      event,
+      payment: marked.payment,
+      order: null,
+      alreadyPaid: false,
+      refund: marked.payment.refund || null,
+      already: marked.already,
+    };
+  }
+
+  return { ignored: true, event, payment: null, order: null, alreadyPaid: false, refund: null };
 }
 
 async function handleNotify(req, res, ctx) {
@@ -213,10 +249,13 @@ async function handleNotify(req, res, ctx) {
   return sendJson(res, 200, {
     ok: true,
     code: 'SUCCESS',
+    event: result.event || null,
     ignored: result.ignored,
     alreadyPaid: Boolean(result.alreadyPaid),
+    already: Boolean(result.already),
     payment: result.payment,
     order: result.order,
+    refund: result.refund || null,
   });
 }
 
