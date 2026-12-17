@@ -312,6 +312,8 @@
               return;
             }
             const user = payload.user;
+            // 已登录才查询额度（匿名会被 401，浏览器控制台留一条红字，也会浪费一次请求）。
+            loadQuota();
             canPost = user.role === "ADMIN" || user.realnameStatus === "APPROVED";
             const gate = $("realname-gate");
             if (canPost) {
@@ -357,7 +359,6 @@
 
         loadCategories();
         checkRealname();
-        loadQuota();
 
         // 保证金快捷金额：点一下填进输入框，仍可手改。
         function syncDepositChips() {
