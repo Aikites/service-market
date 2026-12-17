@@ -22,6 +22,8 @@ scope/integrity-report.json
 
 # ---- 认证运行期数据（用户 / 会话，禁止入库）----
 data/
+# 演示数据基线（含账号/会话数据）不入库
+demo-baseline/
 # 备份包含同样的用户数据，同样不入库
 backups/
 

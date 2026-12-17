@@ -143,17 +143,24 @@ SITE_ORIGIN=http://175.24.207.162:9022
    五项安全头（HSTS、COOP、CSP、X-Frame-Options、nosniff）齐全；伪造 `Host: evil.example.com` 请求找回密码，邮件链接仍指向 `SITE_ORIGIN`；登录后刷新不掉线（Cookie 带 Secure 且能回传）。
 5. 上线后把 `EMAIL_VERIFY_REQUIRED` 与真实支付等事项按 §2.6 / §7 的节奏推进。
 
-### 2.6 邮箱验证门禁（`EMAIL_VERIFY_REQUIRED`，v38）
+### 2.6 邮箱验证门禁（`EMAIL_VERIFY_REQUIRED`，v38 / v40）
 
-- 默认**关闭**；`EMAIL_VERIFY_REQUIRED=1` 时，发单（`POST /api/orders`）与接单（`POST /api/orders/:id/claim`）要求 `emailVerified === true`，否则 403「请先完成邮箱验证后再发单或接单」；管理员不受限。
+- `EMAIL_VERIFY_REQUIRED=1` 时，发单（`POST /api/orders`）与接单（`POST /api/orders/:id/claim`）要求 `emailVerified === true`，否则 403「请先完成邮箱验证后再发单或接单」；管理员不受限。代码默认关闭（本地开发用），**线上 2026-12-18 起已在 `~/site.env` 设为 `1`**。
 - 打开前先看覆盖情况：
   ```bash
-  cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/email-verify-report.mjs
+  cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/email-verify-report.mjs --full
   ```
   输出 ACTIVE 账号的已验证/未验证数量与脱敏名单。未验证账号登录后：
   - 左侧栏账号区会显示「邮箱未验证 · 去验证 →」入口（v39），点击跳到个人中心「邮箱验证」面板；
   - 个人中心可「发送验证邮件」（24 小时内有效）；`#verify` 可直接定位该面板。
-- 推荐节奏：先在 `~/site.env` 加 `export EMAIL_VERIFY_REQUIRED=1` 测试环境验证 → 通知未验证用户完成验证 → 线上打开 → 用 `ops-watch` 观察 403 投诉。回滚只需改回 `0` 并重启。
+- **演示账号补验证（v40）**：仓库文档里的演示账号并不是真实邮箱，用脚本按白名单一次性标记已验证（只改 `emailVerified/emailVerifiedAt/updatedAt` 并清掉这些账号的未用验证 token，先备份 `auth.json`，不改密码）：
+  ```bash
+  cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/verify-demo-emails.mjs          # 预览
+  cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/verify-demo-emails.mjs --yes --backup-dir ~/backups
+  ```
+  白名单：`admin@qq.com`、`demo-admin@example.com`、`1744590013@qq.com`、`liming@qq.com`、`wangfang@qq.com`、`chenjie@qq.com`、`zhaomin@qq.com`、`demo@example.com`、`runner@example.com`。真实注册用户不在白名单内，仍需走邮件验证。
+- 2026-12-18 线上状态：上述演示/管理员账号已全部标记；ACTIVE 15 人中已验证 8（53.3%），剩余 7 个为历史测试注册号（`114214@qq.com`、`1@1.com`、`kk@qq.com`、`123@qq.com`、`13131159199@qq.com`、`17876795687@163.com`、`george260224@outlook.com`）。给它们发单/接单会 403，登录后按侧栏提示验证即可。
+- 回滚：把 `~/site.env` 里 `EMAIL_VERIFY_REQUIRED` 改回 `0` 并重启服务即可（`kill` 当前 app 进程后 `setsid bash ~/start-detached.sh`）。
 - 第三方实名核验与未成年人拦截未接入，属产品/合规决策项，不在此开关范围内。
 
 ## 3. 升级流程
@@ -226,7 +233,7 @@ cd ~/app && . ~/site.env && ~/runtime/node/bin/node scripts/ops-watch.mjs --dry-
   6. 实名待审超过 `OPS_REVIEW_SLA_HOURS`（默认 24h）或注销冷静期已届满未清理（提醒到管理台处理）。
 - **注意备份目录**：线上备份在 `~/backups`（不是 `~/app/backups`），所以 cron 里必须显式给 `OPS_BACKUP_DIR=~/backups`、`OPS_MIRROR_DIR=~/backups-mirror`、`OPS_DISK_PATH=~/app`，否则巡检会误报「没有归档」或跳过磁盘检查（2026-12-16 上线时踩过，已修正）。
 - 告警邮件发到 `OPS_ALERT_EMAIL`（未配则用 `SMTP_FROM`，即站点自己的 QQ 邮箱），主题带 `[交易站点巡检]`；新异常立即发，持续异常每 360 分钟重发一次（`OPS_ALERT_COOLDOWN_MINUTES`），恢复时发「已恢复」。状态在 `data/.ops-watch-state.json`。未配置 SMTP 时邮件只落 `data/outbox`。
-- 2026-12-17 起线上 `~/site.env` 已显式写入 `export OPS_ALERT_EMAIL="$SMTP_FROM"`（默认发到站点自己的 QQ 邮箱）；要发到更常看的邮箱，改这一行即可，改完无需重启服务，cron 下次执行自动生效。
+- 2026-12-17 起线上 `~/site.env` 显式写入 `export OPS_ALERT_EMAIL="1744590013@qq.com"`（站点管理员常用 QQ 邮箱，与 SMTP 发信账号一致）；要换收件人改这一行即可，改完无需重启服务，cron 下次执行自动生效。2026-12-18 已用 `mail-check --to` 实测该地址可收信（SMTP 直投 780ms），并试跑 `ops-watch --dry-run` 全部正常。
 - 日志切割（copytruncate，不重启进程）：
   ```bash
   # 每周日 04:05：超过 5MB 的日志复制到 .1 并截断原文件，保留 3 份
@@ -255,13 +262,35 @@ curl -s http://127.0.0.1:9022/api/health
 - 管理员账号不能直接清理（需先降为普通用户）；不要直接手改 `auth.json` 删用户，否则帖子 / 订单 / 支付会留下悬空引用。
 - 概览页「待处理注销」显示待办数量与已到期数量，作为每日巡检的入口。
 
+### 4.4 演示数据基线与一键还原（v40）
+
+答辩/演练前把站点恢复到固定基线（演示账号、订单、帖子、保证金流水与上传图片都回到快照时刻，演练中产生的测试注册/订单不会留在台面上）。
+
+```bash
+cd ~/app
+# 1) 从当前数据建基线（含 14 份 JSON + uploads/ + baseline.json 清单；已有基线需加 --force 刷新）
+~/runtime/node/bin/node scripts/demo-reset.mjs --snapshot --baseline ~/demo-baseline
+# 2) 对比当前数据与基线（逐份 sha256；不一致退出码 1）
+~/runtime/node/bin/node scripts/demo-reset.mjs --check --baseline ~/demo-baseline
+# 3) 预览还原
+~/runtime/node/bin/node scripts/demo-reset.mjs --restore --baseline ~/demo-baseline --backup-dir ~/backups
+# 4) 真正还原（--yes 才写；先调用 backup.mjs 打包当前数据到 ~/backups，再按文件原子替换）
+~/runtime/node/bin/node scripts/demo-reset.mjs --restore --yes --baseline ~/demo-baseline --backup-dir ~/backups
+```
+
+- 适合「每场演示前」执行一次；还原后刷新浏览器即可，无需重启服务（单实例读取缓存按 inode/mtime/size 失效）。
+- 基线在 `~/demo-baseline`（站点目录外），本地基线放在 `demo-baseline/`（已 `.gitignore`，不要提交）。
+- 还原会覆盖 `auth.json`，快照之后新注册的账号会消失；演示账号的已验证状态以基线为准（线上基线是补完邮箱验证后创建的）。
+- 2026-12-18 线上已建立 `~/demo-baseline` 并实际执行过一次还原演练：还原前后 `--check` 一致、健康检查 200，还原前自动备份在 `~/backups`。
+- 方案/答辩前一天建议顺手跑一次 `bash deploy/pull_offsite.sh` 把最新归档拉到本地留档。
+
 ## 5. 发布前的闸门
 
 ```bash
 node scripts/verify.mjs        # 10 个阶段，0 违规才算过
-npx vitest run                 # 76 文件 / 304 项
+npx vitest run                 # 77 文件 / 306 项
 node scripts/e2e-smoke.mjs     # 17 步 API 全链路（自起临时服务）
-node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟（需 npm install 与 npx playwright install chromium）
+node scripts/ui-smoke.mjs      # Playwright 浏览器冒烟：24 项（含注册→发单→发布保证金→管理台审核→接单→接单保证金；需 npm install 与 npx playwright install chromium）
 ```
 
 口径注意：`scope` 与 `test_integrity` 是**对着 git 工作区算 diff** 的——
