@@ -48,7 +48,7 @@
 | `node scripts/site-check.mjs` | 27/27 通过 |
 | `node scripts/e2e-smoke.mjs` | 17 步全 PASS |
 | `node scripts/ui-smoke.mjs` | 自起临时服务 12 项 PASS |
-| `node scripts/ui-smoke.mjs --base http://175.24.207.162:9022` | 线上只读 6 项 PASS |
+| `node scripts/ui-smoke.mjs --base <线上地址已脱敏>` | 线上只读 6 项 PASS |
 | `node scripts/verify.mjs` | 10 阶段 PASS（2 条既有告警，见上） |
 
 ## 三、线上部署（v39）

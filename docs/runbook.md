@@ -98,13 +98,13 @@ SMTP_USER=1744590013@qq.com SMTP_PASS=授权码 SMTP_FROM=1744590013@qq.com \
 # 有域名和 HTTPS 时（最终形态）
 SITE_ORIGIN=https://your-domain.example
 # 还没域名、直连 IP 时也必须设，否则 Host 头劫持仍然成立
-SITE_ORIGIN=http://175.24.207.162:9022
+SITE_ORIGIN=<线上地址已脱敏>
 ```
 
 启动日志出现 `[mail] 未设置 SITE_ORIGIN` 就是在提醒这一项没配。
 
-线上已设成 `http://175.24.207.162:9022`（2026-12-07）。实测伪造 `Host: evil.example.com` 请求找回密码，
-邮件里的链接仍是 `http://175.24.207.162:9022/reset-password?token=…`。有域名和证书后改成 `https://…` 并把 `COOKIE_SECURE` 一起过一遍。
+线上已设成 `<线上地址已脱敏>`（2026-12-07）。实测伪造 `Host: evil.example.com` 请求找回密码，
+邮件里的链接仍是 `<线上地址已脱敏>/reset-password?token=…`。有域名和证书后改成 `https://…` 并把 `COOKIE_SECURE` 一起过一遍。
 
 ### 2.3.1 环境变量只维护一份：`~/site.env`
 

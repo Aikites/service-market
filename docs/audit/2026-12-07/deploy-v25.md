@@ -1,6 +1,6 @@
 # v25 部署上线与演习账号（2026-12-07）
 
-线上地址：http://175.24.207.162:9022　（直连，无反向代理，纯 HTTP）
+线上地址：<线上地址已脱敏>　（直连，无反向代理，纯 HTTP）
 
 ## 1. 这次上了什么
 
@@ -33,7 +33,7 @@ pass=39 fail=0
 | 上传路径穿越 / 不存在文件 | 404 / 404 |
 | 页面 `/ /hall /forum /login /register /profile.html /feed.html` | 200 |
 | 登录态页面 `/my-orders /messages /admin.html` | 302 跳登录（符合预期） |
-| `SITE_ORIGIN` 注入进程 | `http://175.24.207.162:9022` |
+| `SITE_ORIGIN` 注入进程 | `<线上地址已脱敏>` |
 | `TRUST_PROXY` | 未设（直连拓扑） |
 | SMTP | `smtp.qq.com:465` 已生效，启动日志有 mail 行 |
 | 孤图回收诊断 | 每 12 小时，宽限 24 小时 |
